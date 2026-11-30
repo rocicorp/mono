@@ -3,9 +3,12 @@ import {assert} from '../../../../shared/src/asserts.ts';
 import type {LogConfig} from '../../../../shared/src/logging.ts';
 import {resolver, type Resolver} from '../../../../shared/src/resolver.ts';
 import type {Database} from '../../../../zqlite/src/db.ts';
+import type {ReplicaOptions} from '../../config/zero-config.ts';
 import {WRITE_WORKER_URL} from '../../server/worker-urls.ts';
+import type {ReplicaFileMode, setupReplica} from '../../workers/replicator.ts';
 import type {ChangeStreamData} from '../change-source/protocol/current/downstream.ts';
 import type {BackfillRequest} from '../change-source/protocol/current/upstream.ts';
+import {AutoResetSignal} from '../change-streamer/schema/tables.ts';
 import type {ChangeProcessorMode, CommitResult} from './change-processor.ts';
 import type {SubscriptionState} from './schema/replication-state.ts';
 
@@ -99,8 +102,10 @@ export function serializeError(err: unknown): SerializedError {
 }
 
 export function deserializeError(serialized: SerializedError): Error {
-  const err = new Error(serialized.message);
-  err.name = serialized.name;
+  const err =
+    serialized.name === 'AutoResetSignal'
+      ? new AutoResetSignal(serialized.message)
+      : Object.assign(new Error(serialized.message), {name: serialized.name});
   if (serialized.stack !== undefined) {
     err.stack = serialized.stack;
   }
@@ -118,6 +123,7 @@ export function deserializeError(serialized: SerializedError): Error {
 
 // Wire protocol types.
 export type ArgsMap = {
+  setupReplica: [ReplicaFileMode, ReplicaOptions, LogConfig, string];
   init: [
     string,
     ChangeProcessorMode,
@@ -136,6 +142,7 @@ export type Method = keyof ArgsMap;
 export type Request<M extends Method = Method> = {method: M; args: ArgsMap[M]};
 
 export type ResultMap = {
+  setupReplica: Awaited<ReturnType<typeof setupReplica>>;
   init: void;
   getSubscriptionState: SubscriptionStateWithBackfills;
   processMessages: CommitResult | null;
@@ -194,7 +201,7 @@ export class ThreadWriteWorkerClient implements WriteWorkerClient {
 
     this.#worker.on('exit', (code: number) => {
       this.#terminated = true;
-      if (code !== 0) {
+      if (code !== 0 || this.#pending) {
         const err = new Error(`Worker exited with code ${code}`);
         this.#rejectAll(err);
         this.#errorHandler(err);
@@ -216,6 +223,25 @@ export class ThreadWriteWorkerClient implements WriteWorkerClient {
     this.#pending = r as Resolver<unknown, Error>;
     this.#worker.postMessage({method, args} satisfies Request);
     return r.promise;
+  }
+
+  async setupReplica(
+    fileMode: ReplicaFileMode,
+    replicaOptions: ReplicaOptions,
+    logConfig: LogConfig,
+    workerName: string,
+  ): Promise<ResultMap['setupReplica']> {
+    try {
+      return await this.#call('setupReplica', [
+        fileMode,
+        replicaOptions,
+        logConfig,
+        workerName,
+      ]);
+    } catch (err) {
+      await this.#worker.terminate();
+      throw err;
+    }
   }
 
   init(
@@ -245,6 +271,9 @@ export class ThreadWriteWorkerClient implements WriteWorkerClient {
   }
 
   async stop(): Promise<void> {
+    if (this.#terminated) {
+      return;
+    }
     await this.#call('stop', []);
     if (!this.#terminated) {
       await this.#worker.terminate();
