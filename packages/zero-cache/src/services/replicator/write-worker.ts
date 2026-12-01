@@ -1,9 +1,13 @@
 import {parentPort} from 'node:worker_threads';
 import type {LogContext} from '@rocicorp/logger';
 import {assert} from '../../../../shared/src/asserts.ts';
-import type {LogConfig} from '../../../../shared/src/logging.ts';
+import {
+  createLogContext as createLogContextShared,
+  type LogConfig,
+} from '../../../../shared/src/logging.ts';
 import {must} from '../../../../shared/src/must.ts';
 import {Database} from '../../../../zqlite/src/db.ts';
+import type {ReplicaOptions} from '../../config/zero-config.ts';
 import {deleteLiteDB} from '../../db/delete-lite-db.ts';
 import {
   isSQLiteCorruption,
@@ -12,6 +16,7 @@ import {
 } from '../../db/sqlite-corruption.ts';
 import {StatementRunner} from '../../db/statements.ts';
 import {createLogContext} from '../../server/logging.ts';
+import {setupReplica, type ReplicaFileMode} from '../../workers/replicator.ts';
 import type {ChangeStreamData} from '../change-source/protocol/current/downstream.ts';
 import {LitestreamCheckpointer} from '../litestream/litestream-checkpointer.ts';
 import {LitestreamController} from '../litestream/litestream-controller.ts';
@@ -95,6 +100,19 @@ function createAPI(): API {
   }
 
   return {
+    setupReplica(
+      fileMode: ReplicaFileMode,
+      replicaOptions: ReplicaOptions,
+      logConfig: LogConfig,
+      workerName: string,
+    ) {
+      const setupLog = createLogContextShared(
+        {log: logConfig},
+        {worker: workerName, workerIndex: 0},
+      );
+      return setupReplica(setupLog, fileMode, replicaOptions);
+    },
+
     init(
       dbPath: string,
       cpMode: ChangeProcessorMode,

@@ -63,7 +63,6 @@ import {
   getPragmaConfig,
   replicaFileModeSchema,
   setUpMessageHandlers,
-  setupReplica,
   type WalMode,
 } from '../workers/replicator.ts';
 import {createLogContext} from './logging.ts';
@@ -144,11 +143,19 @@ export default async function runWorker(
     initialConnection = await restoreReplica(lc, config, changeStreamer);
   }
 
+  // SQLite setup can block for longer than a heartbeat interval. Keep it on
+  // the write worker so the snapshot reservation stays live until subscribe.
+  const workerClient = new ThreadWriteWorkerClient();
   const {
     file: dbPath,
     walMode,
     pageSize,
-  } = await setupReplica(lc, fileMode, config.replica);
+  } = await workerClient.setupReplica(
+    fileMode,
+    config.replica,
+    config.log,
+    workerName,
+  );
   unregisterInitialCorruptionDiagnosticTarget();
   registerSQLiteCorruptionDiagnosticTarget(
     {
@@ -165,9 +172,8 @@ export default async function runWorker(
 
   setupMetrics(lc, dbPath, walMode, pageSize);
 
-  // Create the write worker for async SQLite writes. Enable write-path
-  // checkpoint backpressure only for the backup replicator on litestream v5,
-  // which owns the replica litestream backs up.
+  // Enable write-path checkpoint backpressure only for the backup replicator
+  // on litestream v5, which owns the replica litestream backs up.
   const pragmas = getPragmaConfig();
   const checkpoint: ForceCheckpointConfig | null =
     mode === 'backup' &&
@@ -184,7 +190,6 @@ export default async function runWorker(
         }
       : null;
 
-  const workerClient = new ThreadWriteWorkerClient();
   await workerClient.init(dbPath, mode, pragmas, config.log, checkpoint);
 
   // The backup-replicator manages the litestream backup process, which
