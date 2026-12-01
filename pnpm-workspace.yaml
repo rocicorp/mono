@@ -33,6 +33,10 @@ auditConfig:
     # API-compatible with those majors, so it cannot be overridden. The
     # amplification needs attacker-controlled patterns.
     - GHSA-g3hv-75wg-m249
+    # minimatch >=7.4.0 <=11.0.7 (9.x and 10.x via the same tooling). Only
+    # fixed in minimatch 11.0.8, for the same reason as above. Only affects
+    # the output of minimatch.escape().
+    - GHSA-c859-jr93-m5j4
     # glob >=9.0.0 <=14.0.1 (10.x and 13.x via the same dev tooling). Only
     # fixed in glob 14, a new major. The bypass only affects callers that rely
     # on an AbortSignal to bound a walk.
@@ -86,6 +90,7 @@ overrides:
   follow-redirects@>=1.16.0 <1.16.2: ^1.16.2
   glob@>=13.0.5 <=14.0.5: ^14.0.6
   hono@<4.13.16: ^4.13.16
+  http-proxy-middleware@>=0.8.0 <2.0.12: ^2.0.12
   image-size@>=2.0.0 <2.0.3: ^2.0.3
   joi@>=17.1.1 <17.13.9: ^17.13.9
   js-yaml@>=4.0.0 <4.3.2: ^4.3.2
@@ -94,7 +99,7 @@ overrides:
   minimatch@>=10.0.0 <10.2.3: ^10.2.3
   mysql2@<3.22.0: ^3.22.0
   nanoid@<3.3.18: ^3.3.18
-  node-forge@<1.4.3: ^1.4.3
+  node-forge@<1.4.4: ^1.4.4
   playwright@<1.55.1: ^1.55.1
   postcss-selector-parser@<7.1.6: ^7.1.6
   postcss@<8.5.18: ^8.5.18
@@ -104,11 +109,15 @@ overrides:
   shell-quote@<1.8.4: ^1.8.4
   source-map-js@<1.2.2: ^1.2.2
   systeminformation@<5.33.16: ^5.33.16
+  terser@>=5.0.0 <5.51.3: ^5.51.3
   tinypool@<2.1.2: ^2.2.0
   undici@<6.24.0: ^6.24.0
   uuid@<11.1.1: ^11.1.1
   valibot@<1.4.2: ^1.4.2
+  websocket-driver@<0.8.1: ^0.8.1
   webpackbar: ^7.0.0
+  ws@>=7.0.0 <7.5.14: ^7.5.14
+  ws@>=8.0.0 <8.23.0: ^8.23.0
   # @expo/cli still depends on zod 3, which has no patched release. It only
   # uses zod APIs that are unchanged in zod 4.
   zod@<4.6.6: ^4.6.6
