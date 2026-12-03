@@ -334,47 +334,51 @@ export class BackfillManager implements Cancelable, Listener {
     ): Promise<string | null> => {
       assert(backfillTx === null, 'Expected no active backfill transaction');
       const lastWatermark = await changeStream.reserve('backfill');
-
-      // After obtaining the changeStream reservation, check if the stream
-      // had changes that resulted in invalidating / canceling this backfill.
-      if (
-        state.stopped.signal.aborted ||
-        (msg.tag === 'backfill' && msg.watermark < state.minWatermark)
-      ) {
-        if (!state.stopped.signal.aborted) {
-          assert(msg.tag === 'backfill', 'Expected backfill message tag'); // TypeScript should have figured this out.
-          this.#stopRunningBackfill(
-            `row key change at ${state.minWatermark} ` +
-              `postdates backfill watermark at ${msg.watermark}`,
-            state,
-          );
+      try {
+        // After obtaining the changeStream reservation, check if the stream
+        // had changes that resulted in invalidating / canceling this backfill.
+        if (
+          state.stopped.signal.aborted ||
+          (msg.tag === 'backfill' && msg.watermark < state.minWatermark)
+        ) {
+          if (!state.stopped.signal.aborted) {
+            assert(msg.tag === 'backfill', 'Expected backfill message tag'); // TypeScript should have figured this out.
+            this.#stopRunningBackfill(
+              `row key change at ${state.minWatermark} ` +
+                `postdates backfill watermark at ${msg.watermark}`,
+              state,
+            );
+          }
+          changeStream.release(lastWatermark);
+          return null;
         }
+
+        const {major, minor = 0n} = stateVersionFromString(lastWatermark);
+        let tx = stateVersionToString({
+          major,
+          minor: BigInt(minor) + 1n,
+        });
+
+        if (tx < msg.watermark) {
+          // At this point it must be the case that the #changeStreamReached()
+          // the backfill watermark (possibly via a status message, which does
+          // not advance the reservation watermark). Given that guarantee,
+          // ensure that the version of the backfill transaction is at least up
+          // to the backfill watermark, so that the database state version is
+          // never earlier than the version of any backfilled rows.
+          tx = msg.watermark;
+        }
+
+        void changeStream.push([
+          'begin',
+          {tag: 'begin', json: this.#jsonFormat, skipAck: true},
+          {commitWatermark: tx},
+        ]);
+        return (backfillTx = tx);
+      } catch (e) {
         changeStream.release(lastWatermark);
-        return null;
+        throw e;
       }
-
-      const {major, minor = 0n} = stateVersionFromString(lastWatermark);
-      let tx = stateVersionToString({
-        major,
-        minor: BigInt(minor) + 1n,
-      });
-
-      if (tx < msg.watermark) {
-        // At this point it must be the case that the #changeStreamReached()
-        // the backfill watermark (possibly via a status message, which does
-        // not advance the reservation watermark). Given that guarantee,
-        // ensure that the version of the backfill transaction is at least up
-        // to the backfill watermark, so that the database state version is
-        // never earlier than the version of any backfilled rows.
-        tx = msg.watermark;
-      }
-
-      void changeStream.push([
-        'begin',
-        {tag: 'begin', json: this.#jsonFormat, skipAck: true},
-        {commitWatermark: tx},
-      ]);
-      return (backfillTx = tx);
     };
 
     const commitTx = () => {
@@ -565,12 +569,14 @@ export class BackfillManager implements Cancelable, Listener {
         this.#maybeLogBackfillStats(lc, stats);
       }
 
-      // Flush any final tx and release the stream.
-      if (backfillTx) {
-        commitTx();
-      }
       lc.debug?.(`backfill stream exited`);
     } finally {
+      // Flush any open tx and release the stream reservation (including on
+      // mid-transaction errors) before awaiting producer cleanup, so other
+      // producers (e.g. main replication) are never blocked or wedged.
+      if (backfillTx && !this.#canceled) {
+        commitTx();
+      }
       stopProducer = true;
       credits.enqueue(1);
       // The producer can potentially be hung on upstream I/O.
