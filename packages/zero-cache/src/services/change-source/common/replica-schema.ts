@@ -7,6 +7,7 @@ import {
   runSchemaMigrations,
   type IncrementalMigrationMap,
   type Migration,
+  type RollbackMigrationMap,
 } from '../../../db/migration-lite.ts';
 import {
   isSQLiteCorruption,
@@ -22,6 +23,7 @@ import {
   CREATE_RUNTIME_EVENTS_TABLE,
   recordEvent,
 } from '../../replicator/schema/replication-state.ts';
+import {restoreUpstreamIndexes} from '../../replicator/schema/restore-upstream-indexes.ts';
 
 export async function initReplica(
   log: LogContext,
@@ -47,6 +49,7 @@ export async function initReplica(
       migrationPath,
       setupMigration,
       schemaVersionMigrationMap,
+      schemaVersionRollbackMap,
     );
     if (isInitialSync) {
       renameSync(migrationPath, dbPath);
@@ -75,6 +78,7 @@ export async function upgradeReplica(
         },
       },
       schemaVersionMigrationMap,
+      schemaVersionRollbackMap,
     );
   } catch (e) {
     throwAutoResetForCorruption(log, debugName, dbPath, e);
@@ -375,6 +379,17 @@ export const schemaVersionMigrationMap: IncrementalMigrationMap = {
       );
     },
   },
+
+  // Changes nothing. It marks the first release that undoes v20 when rolled
+  // back to (see `schemaVersionRollbackMap`). v20 sets its `minSafeVersion` to
+  // 19, so that it can't be rolled back past this one.
+  19: {},
+};
+
+export const schemaVersionRollbackMap: RollbackMigrationMap = {
+  // v20 appends the primary key to replica indexes, which this release can't
+  // replicate a `DROP COLUMN` of.
+  20: {undoData: restoreUpstreamIndexes},
 };
 
 // Referenced in tests.

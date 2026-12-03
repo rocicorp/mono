@@ -54,6 +54,39 @@ export type IncrementalMigrationMap = {
 };
 
 /**
+ * Undoes, in the code being rolled back to, what a later version did to the
+ * database. See {@link RollbackMigrationMap}.
+ */
+type RollbackMigration = {
+  /**
+   * Called in the transaction that lowers the data version, so that a crash
+   * leaves neither done and the next start tries again. Runs with automatic
+   * WAL checkpoints off, as the incremental migrations do.
+   */
+  undoData: Operations;
+};
+
+/**
+ * Mapping from a version later than the code version to the step that undoes
+ * what that version did, when the database is rolled back to the code
+ * version. Steps run highest version first, for each version above the code
+ * version that the data was at.
+ *
+ * Rolling back one release must always be safe. Most migrations need no undo,
+ * because the previous release runs fine on what they leave behind. A change
+ * that the previous release can't run on needs its undo written, and shipped,
+ * one release before the change itself, and the change must set its
+ * `minSafeVersion` to that release's version, since older releases can't
+ * undo it.
+ *
+ * Rolling forward again needs nothing here: the incremental migrations'
+ * `migrateData` steps run again from the lowered data version.
+ */
+export type RollbackMigrationMap = {
+  [undoneVersion: number]: RollbackMigration;
+};
+
+/**
  * Ensures that the schema is compatible with the current code, updating and
  * migrating the schema if necessary.
  */
@@ -63,6 +96,7 @@ export async function runSchemaMigrations(
   dbPath: string,
   setupMigration: Migration,
   incrementalMigrationMap: IncrementalMigrationMap,
+  rollbackMigrationMap: RollbackMigrationMap = {},
 ): Promise<void> {
   const start = Date.now();
   log = log.withContext(
@@ -83,11 +117,16 @@ export async function runSchemaMigrations(
     );
     // oxlint-disable-next-line typescript/no-non-null-assertion
     const codeVersion = versionMigrations.at(-1)![0];
+    // Entries for versions the code has reached do nothing. A later release
+    // can keep them, e.g. to check them against its migrations.
+    const rollbackMigrations = sorted(rollbackMigrationMap)
+      .filter(([v]) => v > codeVersion)
+      .reverse();
     log.info?.(
       `Checking schema for compatibility with ${debugName} at schema v${codeVersion}`,
     );
 
-    let versions = await runTransaction(log, db, tx => {
+    let versions = await runTransaction(log, db, async tx => {
       const versions = getVersionHistory(tx);
       if (codeVersion < versions.minSafeVersion) {
         throw new Error(
@@ -99,6 +138,17 @@ export async function runSchemaMigrations(
         log.info?.(
           `Data is at v${versions.dataVersion}. Resetting to v${codeVersion}`,
         );
+        const undos = rollbackMigrations.filter(
+          ([v]) => v <= versions.dataVersion,
+        );
+        if (undos.length > 0) {
+          // As for incremental migrations, below.
+          db.pragma('wal_autocheckpoint = 0');
+        }
+        for (const [v, undo] of undos) {
+          log.info?.(`Undoing v${v}`);
+          await undo.undoData(log, tx);
+        }
         return updateVersionHistory(log, tx, versions, codeVersion);
       }
       return versions;
@@ -207,11 +257,9 @@ export async function runSchemaMigrations(
   }
 }
 
-function sorted(
-  incrementalMigrationMap: IncrementalMigrationMap,
-): [number, Migration][] {
-  const versionMigrations: [number, Migration][] = [];
-  for (const [v, m] of Object.entries(incrementalMigrationMap)) {
+function sorted<M>(migrationMap: {[version: number]: M}): [number, M][] {
+  const versionMigrations: [number, M][] = [];
+  for (const [v, m] of Object.entries(migrationMap)) {
     versionMigrations.push([Number(v), m]);
   }
   return versionMigrations.sort(([a], [b]) => a - b);
