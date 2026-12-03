@@ -240,6 +240,21 @@ function createPlaceholder(index: number, arg: SqlConvertArg) {
     return `$${index}::text${type === 'text' ? '' : `::${type}`}`;
   }
 
+  // The elements of a json array are already json. Expanding them as text, as
+  // `formatPlural` does for every other type, would unquote JSON strings, and
+  // an unquoted string is not valid JSON. An enum or other user-defined type
+  // can share the name, so this only applies to the built-in types.
+  if (
+    arg.plural &&
+    !arg.isEnum &&
+    isBuiltinTypeSchema(arg.typeSchema) &&
+    (arg.type === 'json' || arg.type === 'jsonb')
+  ) {
+    return `ARRAY(
+          SELECT ${arg.type}_array_elements($${index}::text::${arg.type})
+        )`;
+  }
+
   const common = formatCommonToSingularAndPlural(index, arg);
   return arg.plural ? formatPlural(index, common) : common;
 }

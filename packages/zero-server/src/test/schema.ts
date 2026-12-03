@@ -1,3 +1,4 @@
+import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {
   boolean,
@@ -59,6 +60,13 @@ export const schema = createSchema({
       .columns({
         id: string(),
         tags: json<string[]>().optional(),
+      })
+      .primaryKey('id'),
+    table('jsonArrayCases')
+      .columns({
+        id: string(),
+        jsons: json<ReadonlyJSONValue[]>().optional(),
+        jsonbs: json<ReadonlyJSONValue[]>().optional(),
       })
       .primaryKey('id'),
     table('jsonCases')
@@ -167,6 +175,12 @@ CREATE TABLE "dateTypes" (
 CREATE TABLE "arrayCases" (
   "id" TEXT PRIMARY KEY,
   "tags" TEXT[]
+);
+
+CREATE TABLE "jsonArrayCases" (
+  "id" TEXT PRIMARY KEY,
+  "jsons" JSON[],
+  "jsonbs" JSONB[]
 );
 
 CREATE TABLE "jsonbCases" (
