@@ -50,7 +50,7 @@
     ]
   },
   "engines": {
-    "node": ">=22"
+    "node": "^24.0.0 || >=26.0.0"
   },
   "packageManager": "pnpm@11.11.0"
 }

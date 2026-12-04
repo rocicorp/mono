@@ -19,8 +19,8 @@ commit that closed it is the merge.
 
 ## Setting up
 
-You need a Node.js version allowed by `engines` in `package.json` (22.12+, 24,
-or 26+) and the pnpm version pinned there (`packageManager`).
+You need a Node.js version allowed by `engines` in `package.json` (24 or 26+)
+and the pnpm version pinned there (`packageManager`).
 
 ```bash
 pnpm install

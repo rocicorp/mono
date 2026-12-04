@@ -40,7 +40,7 @@
     "@mitata/counters": "^0.0.8",
     "@types/command-line-args": "^5.2.3",
     "@types/command-line-usage": "^5.0.4",
-    "@types/node": "^22.19.19",
+    "@types/node": "^24.19.4",
     "@types/semver": "^7.7.1",
     "@types/strip-ansi": "^3.0.0",
     "compare-utf8": "^0.2.3",
