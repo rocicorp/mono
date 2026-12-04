@@ -148,9 +148,9 @@ tables AS (SELECT json_build_object(
     //   incorrectly included in pg_publication_tables.attnames
     /*sql*/ `
   indexed_columns AS (SELECT
-      pg_indexes.schemaname as "schema",
-      pg_indexes.tablename as "tableName",
-      pg_indexes.indexname as "name",
+      pg_namespace.nspname as "schema",
+      tc.relname as "tableName",
+      pc.relname as "name",
       index_column.name as "col",
       CASE WHEN pg_index.indoption[index_column.pos-1] & 1 = 1 THEN 'DESC' ELSE 'ASC' END as "dir",
       -- Partial indexes are always reported as non-unique. Nothing on the
@@ -176,15 +176,16 @@ tables AS (SELECT json_build_object(
       pg_index.indisreplident as "isReplicaIdentity",
       pg_index.indimmediate as "isImmediate",
       pg_get_expr(pg_index.indpred, pg_index.indrelid, false) as "predicateSQL"
-    FROM pg_indexes
-    JOIN pg_namespace ON pg_indexes.schemaname = pg_namespace.nspname
-    JOIN pg_class pc ON
-      pc.relname = pg_indexes.indexname
-      AND pc.relnamespace = pg_namespace.oid
-    JOIN pg_publication_tables as pb ON 
-      pb.schemaname = pg_indexes.schemaname AND 
-      pb.tablename = pg_indexes.tablename
-    JOIN pg_index ON pg_index.indexrelid = pc.oid
+    -- Starts from the published tables and joins their indexes by OID, rather
+    -- than through pg_indexes, whose index names only match after comparing
+    -- every index in a schema with every relation in it.
+    FROM pg_publication_tables as pb
+    JOIN pg_namespace ON pg_namespace.nspname = pb.schemaname
+    JOIN pg_class tc ON tc.relnamespace = pg_namespace.oid
+      AND tc.relname = pb.tablename
+      AND tc.relkind IN ('r', 'm', 'p')
+    JOIN pg_index ON pg_index.indrelid = tc.oid
+    JOIN pg_class pc ON pc.oid = pg_index.indexrelid AND pc.relkind IN ('i', 'I')
     JOIN LATERAL (
       SELECT array_agg(attname) as attnames, array_agg(attgenerated != '') as generated,
           -- numeric, time and timetz, and the arrays of and domains over them
@@ -215,9 +216,9 @@ tables AS (SELECT json_build_object(
       AND indexed.attnames <@ pb.attnames
       AND (current_setting('server_version_num')::int >= 160000 OR false = ALL(indexed.generated))
     ORDER BY
-      pg_indexes.schemaname,
-      pg_indexes.tablename,
-      pg_indexes.indexname,
+      pg_namespace.nspname,
+      tc.relname,
+      pc.relname,
       index_column.pos ASC),
   
     indexes AS (SELECT json_build_object(
