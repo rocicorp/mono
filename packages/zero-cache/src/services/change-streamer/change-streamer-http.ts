@@ -48,6 +48,11 @@ import {
   type SubscribeDownstream,
   type SubscribeUpstream,
 } from './subscribe.ts';
+import {
+  clientTLSOptions,
+  isPlaintextOverNetwork,
+  type ClientTLS,
+} from './tls.ts';
 
 const MIN_SUPPORTED_PROTOCOL_VERSION = 4;
 
@@ -424,6 +429,7 @@ export class ChangeStreamerHttpClient
   readonly #changeDB: PostgresDB | undefined;
   readonly #changeStreamerURI: string | undefined;
   readonly #secret: string | undefined;
+  readonly #tls: ClientTLS | undefined;
 
   constructor(
     lc: LogContext,
@@ -431,10 +437,12 @@ export class ChangeStreamerHttpClient
     changeDB: string,
     changeStreamerURI: string | undefined,
     secret: string | undefined,
+    tls?: ClientTLS | undefined,
   ) {
     this.#lc = lc;
     this.#shardID = shardID;
     this.#secret = secret;
+    this.#tls = tls;
     // Create a pg client with a single short-lived connection for the purpose
     // of change-streamer discovery (i.e. ChangeDB as DNS). This is not
     // needed if the change-streamer URI is specified.
@@ -461,6 +469,19 @@ export class ChangeStreamerHttpClient
     }
     const uri = new URL(path, baseURL);
     this.#lc.info?.(`connecting to change-streamer@${uri}`);
+    if (isPlaintextOverNetwork(uri)) {
+      this.#lc.warn?.(
+        `Connecting to the change-streamer at ${uri.host} without TLS: the ` +
+          `replication stream` +
+          (this.#secret === undefined
+            ? ` is`
+            : ` and the change-streamer secret are`) +
+          ` sent over the network unencrypted. Serve the change-streamer ` +
+          `over TLS (see --change-streamer-tls-cert), or put a proxy that ` +
+          `terminates TLS in front of it, and connect to it with an ` +
+          `https:// or wss:// --change-streamer-uri.`,
+      );
+    }
     return uri;
   }
 
@@ -532,6 +553,7 @@ export class ChangeStreamerHttpClient
     // routed to a live endpoint.
     const ws = new WebSocket(uri + `?${params.toString()}`, {
       handshakeTimeout: CONNECT_TIMEOUT_MS,
+      ...clientTLSOptions(this.#tls),
       ...(this.#secret !== undefined
         ? {headers: {authorization: bearerAuthorization(this.#secret)}}
         : {}),

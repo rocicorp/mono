@@ -28,6 +28,7 @@ import {
   PurgeLocker,
   type PurgeLock,
 } from '../services/change-streamer/storer.ts';
+import {getServerTLS} from '../services/change-streamer/tls.ts';
 import {
   exitAfter,
   runUntilKilled,
@@ -120,6 +121,8 @@ export default async function runWorker(
   if (upstream.type === 'pg') {
     warnIfPostgresUnpatched(lc);
   }
+
+  const tls = getServerTLS(config.changeStreamer);
 
   const shard = getShardConfig(config);
 
@@ -267,7 +270,8 @@ export default async function runWorker(
         shard,
         taskID,
         address,
-        protocol,
+        // Advertised to view-syncers that discover the change-streamer.
+        tls ? 'wss' : protocol,
         changeDB,
         changeSource,
         replicationStatusPublisher,
@@ -466,6 +470,7 @@ export default async function runWorker(
     {
       port,
       secret,
+      tls,
       keepaliveTimeoutMs,
       // The startup delay is only relevant when taking over the PG change-log
       // (RMv1 and RMv1.5), and is disabled for RMv2.

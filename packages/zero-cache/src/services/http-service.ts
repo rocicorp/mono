@@ -1,3 +1,4 @@
+import type {TlsOptions} from 'node:tls';
 import type {LogContext} from '@rocicorp/logger';
 import Fastify, {type FastifyInstance} from 'fastify';
 import {promiseVoid} from '../../../shared/src/resolved-promises.ts';
@@ -5,9 +6,14 @@ import {HeartbeatMonitor} from './life-cycle.ts';
 import {RunningState} from './running-state.ts';
 import type {Service} from './service.ts';
 
+export type TLSOptions = Pick<TlsOptions, 'cert' | 'key' | 'minVersion'>;
+
 export type Options = {
   port: number;
   keepaliveTimeoutMs: number | undefined;
+
+  // Serves HTTPS with these options instead of plaintext HTTP.
+  tls?: TLSOptions | undefined;
 
   // Wait for the readinessGate to resolve before responding to health checks.
   readinessGate?: Promise<unknown> | undefined;
@@ -37,10 +43,14 @@ export class HttpService implements Service {
     opts: Options,
     init: (fastify: FastifyInstance) => void | Promise<void>,
   ) {
-    const {port, keepaliveTimeoutMs, readinessGate = promiseVoid} = opts;
+    const {port, keepaliveTimeoutMs, tls, readinessGate = promiseVoid} = opts;
     this.id = id;
     this._lc = lc.withContext('component', this.id);
-    this.#fastify = Fastify();
+    this.#fastify = tls
+      ? // An https.Server has the interface of the http.Server that the
+        // default FastifyInstance is typed with.
+        (Fastify({https: tls}) as unknown as FastifyInstance)
+      : Fastify();
     this.#port = port;
     this.#init = init;
     this._state = new RunningState(id);

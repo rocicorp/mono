@@ -40,6 +40,8 @@ const DEFAULT_ECS_KEEPALIVE_TIMEOUT_MS = 20_000;
 
 const MAX_DEFAULT_MULTIPART_CONCURRENCY = 48;
 
+const TLS_URI_PATTERN = /^(https|wss):/i;
+
 /**
  * Litestream buffers each multipart part in memory, in a process that shares
  * the container's memory limit. Keep the default concurrency's parts within a
@@ -88,6 +90,16 @@ export function assertNormalized(
       '--upstream-pg-replication-slot-per-replica requires a litestream v5 backup',
     );
   }
+  const {tlsCert, tlsKey, tlsCa, uri} = config.changeStreamer;
+  assert(
+    !tlsCert === !tlsKey,
+    '--change-streamer-tls-cert and --change-streamer-tls-key must be set together',
+  );
+  assert(
+    !tlsCa || !uri || TLS_URI_PATTERN.test(uri),
+    '--change-streamer-tls-ca is set, but --change-streamer-uri is not an ' +
+      'https:// or wss:// URI, so the connection would not use TLS',
+  );
   for (const [flag, value] of [
     ['retention-ms', sqliteChangeLogRetentionMs],
     ['read-batch-rows', sqliteChangeLogReadBatchRows],

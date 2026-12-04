@@ -1,7 +1,10 @@
 import {randomUUID} from 'node:crypto';
+import {request as httpRequest, type IncomingHttpHeaders} from 'node:http';
+import {request as httpsRequest} from 'node:https';
 import type {Profiler} from 'node:inspector';
 import type {LogContext} from '@rocicorp/logger';
 import type {FastifyReply, FastifyRequest} from 'fastify';
+import {resolver} from '../../../shared/src/resolver.ts';
 import {sleep} from '../../../shared/src/sleep.ts';
 import type {NormalizedZeroConfig} from '../config/normalize.ts';
 import {
@@ -14,6 +17,7 @@ import {
 import {CpuProfiler} from '../types/profiler.ts';
 import {URLParams} from '../types/url-params.ts';
 import {authorizeAdminRequest} from './admin-auth.ts';
+import {remoteRequestTLSOptions} from './change-streamer/tls.ts';
 
 /**
  * Serves CPU profiles. This is available to the operator password as well as
@@ -246,23 +250,25 @@ export async function handleProfrmzRequest(
       if (req.headers.authorization) {
         headers.authorization = req.headers.authorization;
       }
-      const response = await fetch(upstreamURL.toString(), {
-        method: 'GET',
+      // The Replication Manager is verified as it is for replication (e.g.
+      // against --change-streamer-tls-ca), which fetch() has no option for.
+      const response = await get(
+        upstreamURL,
         headers,
-      });
+        remoteRequestTLSOptions(config.changeStreamer),
+      );
 
       res.code(response.status);
-      const contentType = response.headers.get('content-type');
+      const contentType = response.headers['content-type'];
       if (contentType) {
         res.header('content-type', contentType);
       }
-      const contentDisposition = response.headers.get('content-disposition');
+      const contentDisposition = response.headers['content-disposition'];
       if (contentDisposition) {
         res.header('content-disposition', contentDisposition);
       }
 
-      const body = await response.text();
-      return res.send(body);
+      return res.send(response.body);
     } catch (err) {
       lc.error?.(`Failed to proxy /profrmz to RM at ${upstreamURL}:`, err);
       return res.code(502).send({
@@ -273,6 +279,39 @@ export async function handleProfrmzRequest(
 
   // In single-node mode, profile local change-streamer / RM process
   return handleProfzRequest(lc, config, req, res, getWorker, 'change-streamer');
+}
+
+type UpstreamResponse = {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: string;
+};
+
+function get(
+  url: URL,
+  headers: Record<string, string>,
+  tls: ReturnType<typeof remoteRequestTLSOptions>,
+): Promise<UpstreamResponse> {
+  const {promise, resolve, reject} = resolver<UpstreamResponse>();
+  const req =
+    url.protocol === 'https:'
+      ? httpsRequest(url, {method: 'GET', headers, ...tls})
+      : httpRequest(url, {method: 'GET', headers});
+  req.on('response', res => {
+    const chunks: Buffer[] = [];
+    res.on('data', (chunk: Buffer) => chunks.push(chunk));
+    res.on('end', () =>
+      resolve({
+        status: res.statusCode ?? 502,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }),
+    );
+    res.on('error', reject);
+  });
+  req.on('error', reject);
+  req.end();
+  return promise;
 }
 
 // V8 names the code for a regular expression `RegExp: <source>`.

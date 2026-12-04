@@ -21,6 +21,7 @@ import {
   type SnapshotReserver,
 } from '../services/change-streamer/change-streamer-http.ts';
 import {reserveAndGetSnapshotStatus} from '../services/change-streamer/snapshot.ts';
+import {getClientTLS} from '../services/change-streamer/tls.ts';
 import {
   exitAfter,
   runUntilKilled,
@@ -104,8 +105,9 @@ export default async function runWorker(
     change,
     changeStreamer: {
       port,
+      tlsCert,
       uri: changeStreamerURI = runningLocalChangeStreamer
-        ? `http://localhost:${port}/`
+        ? `${tlsCert ? 'https' : 'http'}://localhost:${port}/`
         : undefined,
       secret,
     },
@@ -124,6 +126,7 @@ export default async function runWorker(
     change.db,
     changeStreamerURI,
     secret,
+    getClientTLS(config.changeStreamer, runningLocalChangeStreamer),
   );
 
   // Remote view-syncers restore from the replication-manager, which supplies
