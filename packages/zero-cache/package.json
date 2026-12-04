@@ -73,7 +73,7 @@
     "postgres": "3.4.7",
     "url-pattern": "^1.0.3",
     "urlpattern-polyfill": "^10.1.0",
-    "ws": "^8.22.0",
+    "ws": "^8.23.0",
     "zero-protocol": "workspace:*",
     "zero-types": "workspace:*",
     "zql": "workspace:*",
