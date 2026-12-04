@@ -15,6 +15,7 @@ import * as v from '../../../shared/src/valita.ts';
 // @circular-dep-ignore - importing package.json for version info only
 import packageJson from '../../../zero/package.json' with {type: 'json'};
 import {runtimeDebugFlags} from '../../../zql/src/builder/debug-delegate.ts';
+import {configureDbTls} from '../db/tls/settings.ts';
 import {singleProcessMode} from '../types/processes.ts';
 import {
   ALLOWED_APP_ID_CHARACTERS,
@@ -391,6 +392,29 @@ export const zeroOptions = {
       hidden: true, // Passed from main thread to sync workers
     },
 
+    tlsCa: {
+      type: v.string().optional(),
+      desc: [
+        `CA certificates to trust for the upstream database, as the path to a PEM file or as`,
+        `the PEM itself, in addition to Node's default CAs and the CAs of the hosted`,
+        `providers that zero-cache knows. Set it to the root CA of a database whose`,
+        `certificate is issued by a private CA (e.g. Crunchy Bridge, Cloud SQL or a`,
+        `self-hosted CA). When set, connections verify the certificate and hostname,`,
+        `unless the URL says {bold sslmode=no-verify} or {bold sslmode=disable}.`,
+      ],
+    },
+
+    tlsServername: {
+      type: v.string().optional(),
+      desc: [
+        `The hostname that the certificate of the upstream database must match, and that is`,
+        `sent as the TLS server name (SNI). Set it to the database's own hostname when`,
+        `the URL points at a proxy that passes TLS through. When set, connections verify`,
+        `the certificate and hostname, unless the URL says {bold sslmode=no-verify} or`,
+        `{bold sslmode=disable}.`,
+      ],
+    },
+
     pgReplicationSlotFailover: {
       type: v.boolean().optional(),
       desc: [
@@ -569,6 +593,29 @@ export const zeroOptions = {
     maxConnsPerWorker: {
       type: v.number().optional(),
       hidden: true, // Passed from main thread to sync workers
+    },
+
+    tlsCa: {
+      type: v.string().optional(),
+      desc: [
+        `CA certificates to trust for the CVR database, as the path to a PEM file or as`,
+        `the PEM itself, in addition to Node's default CAs and the CAs of the hosted`,
+        `providers that zero-cache knows. Set it to the root CA of a database whose`,
+        `certificate is issued by a private CA (e.g. Crunchy Bridge, Cloud SQL or a`,
+        `self-hosted CA). When set, connections verify the certificate and hostname,`,
+        `unless the URL says {bold sslmode=no-verify} or {bold sslmode=disable}.`,
+      ],
+    },
+
+    tlsServername: {
+      type: v.string().optional(),
+      desc: [
+        `The hostname that the certificate of the CVR database must match, and that is`,
+        `sent as the TLS server name (SNI). Set it to the database's own hostname when`,
+        `the URL points at a proxy that passes TLS through. When set, connections verify`,
+        `the certificate and hostname, unless the URL says {bold sslmode=no-verify} or`,
+        `{bold sslmode=disable}.`,
+      ],
     },
 
     garbageCollectionInactivityThresholdHours: {
@@ -875,6 +922,29 @@ export const zeroOptions = {
       hidden: true,
     },
 
+    tlsCa: {
+      type: v.string().optional(),
+      desc: [
+        `CA certificates to trust for the change database, as the path to a PEM file or as`,
+        `the PEM itself, in addition to Node's default CAs and the CAs of the hosted`,
+        `providers that zero-cache knows. Set it to the root CA of a database whose`,
+        `certificate is issued by a private CA (e.g. Crunchy Bridge, Cloud SQL or a`,
+        `self-hosted CA). When set, connections verify the certificate and hostname,`,
+        `unless the URL says {bold sslmode=no-verify} or {bold sslmode=disable}.`,
+      ],
+    },
+
+    tlsServername: {
+      type: v.string().optional(),
+      desc: [
+        `The hostname that the certificate of the change database must match, and that is`,
+        `sent as the TLS server name (SNI). Set it to the database's own hostname when`,
+        `the URL points at a proxy that passes TLS through. When set, connections verify`,
+        `the certificate and hostname, unless the URL says {bold sslmode=no-verify} or`,
+        `{bold sslmode=disable}.`,
+      ],
+    },
+
     statementTimeoutMs: {
       type: v.number().optional(() => 30_000),
       desc: [
@@ -904,6 +974,27 @@ export const zeroOptions = {
       ],
       hidden: true, // make visible if proven to be effective/necessary
     },
+  },
+
+  dbTlsVerify: {
+    type: v.literalUnion('off', 'log', 'enforce').optional(() => 'enforce'),
+    desc: [
+      `Whether zero-cache verifies the TLS certificates of the upstream, CVR and change`,
+      `databases when their URLs do not ask for it:`,
+      `* {bold off}: connections are as the URL's {bold sslmode} says, which verifies`,
+      `          nothing unless it is {bold verify-ca} or {bold verify-full}.`,
+      `* {bold log}: the same, and at startup zero-cache checks each database's`,
+      `          certificate and logs whether it verifies.`,
+      `* {bold enforce} (the default): also verifies the certificate and hostname of`,
+      `          databases at hosted providers that zero-cache knows (Amazon RDS`,
+      `          and Aurora, Supabase, Neon, PlanetScale, Azure and Render), even`,
+      `          when the URL says {bold prefer}, {bold require} or nothing. Use`,
+      `          {bold sslmode=no-verify} in a URL to opt that database out, or`,
+      `          {bold log} to opt all of them out.`,
+      ``,
+      `Databases with {bold --*-tls-ca} or {bold --*-tls-servername} set are verified in`,
+      `every mode.`,
+    ],
   },
 
   replica: replicaOptions,
@@ -1874,6 +1965,9 @@ export function getZeroConfig(
     if (loadedConfig.queryHydrationStats) {
       runtimeDebugFlags.trackRowCountsVended = true;
     }
+    // Every worker loads the config before connecting to a database, so this
+    // is where pgClient() learns each database's TLS settings.
+    configureDbTls(loadedConfig);
   }
   return loadedConfig;
 }

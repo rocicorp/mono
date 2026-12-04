@@ -11,13 +11,20 @@ import {
   appOptions,
   shardOptions,
   ZERO_ENV_VAR_PREFIX,
+  zeroOptions,
 } from '../../zero-cache/src/config/zero-config.ts';
+import {configureDbTls} from '../../zero-cache/src/db/tls/settings.ts';
 import {loadSchemaAndPermissions} from '../../zero-cache/src/scripts/permissions.ts';
 import {pgClient} from '../../zero-cache/src/types/pg.ts';
 import {getShardID, upstreamSchema} from '../../zero-cache/src/types/shards.ts';
 
 const options = {
-  cvr: {db: v.string()},
+  cvr: {
+    db: v.string(),
+    tlsCa: zeroOptions.cvr.tlsCa,
+    tlsServername: zeroOptions.cvr.tlsServername,
+  },
+  dbTlsVerify: zeroOptions.dbTlsVerify,
   schema: {
     type: v.string().optional(() => './schema.ts'),
     desc: ['Path to the schema file.'],
@@ -31,6 +38,7 @@ const options = {
 };
 
 const config = parseOptions(options, {envNamePrefix: ZERO_ENV_VAR_PREFIX});
+configureDbTls(config);
 
 const lc = new LogContext('debug', {}, consoleLogSink);
 const {permissions} = await loadSchemaAndPermissions(config.schema);

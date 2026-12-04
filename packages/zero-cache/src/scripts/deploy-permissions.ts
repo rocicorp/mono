@@ -14,6 +14,7 @@ import {
 import {validator} from '../../../zero-schema/src/name-mapper.ts';
 import {ZERO_ENV_VAR_PREFIX} from '../config/zero-config.ts';
 import {runTx} from '../db/run-transaction.ts';
+import {configureDbTls} from '../db/tls/settings.ts';
 import {getPublicationInfo} from '../services/change-source/pg/schema/published.ts';
 import {
   ensureGlobalTables,
@@ -31,6 +32,7 @@ const config = parseOptions(deployPermissionsOptions, {
   argv: process.argv.slice(2),
   envNamePrefix: ZERO_ENV_VAR_PREFIX,
 });
+configureDbTls(config);
 
 const shard = getShardID(config);
 const app = appSchema(shard);
