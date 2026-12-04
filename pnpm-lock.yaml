@@ -203,8 +203,8 @@ importers:
         specifier: ^5.12.7
         version: 5.12.7
       jose:
-        specifier: ^5.10.0
-        version: 5.10.0
+        specifier: ^6.2.19
+        version: 6.2.19
       js-cookie:
         specifier: ^3.0.7
         version: 3.0.7
@@ -991,8 +991,8 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1
       jose:
-        specifier: ^5.10.0
-        version: 5.10.0
+        specifier: ^6.2.19
+        version: 6.2.19
       json-custom-numbers:
         specifier: ^3.1.1
         version: 3.1.1
@@ -1178,8 +1178,8 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1
       jose:
-        specifier: ^5.10.0
-        version: 5.10.0
+        specifier: ^6.2.19
+        version: 6.2.19
       json-custom-numbers:
         specifier: ^3.1.1
         version: 3.1.1
@@ -9556,6 +9556,9 @@ packages:
 
   jose@5.2.3:
     resolution: {integrity: sha512-KUXdbctm1uHVL8BYhnyHkgp3zDX5KW8ZhAKVFEfUbU2P8Alpzjb+48hHvjOdQIyPshoblhzsuqOwEEAbtHVirA==}
+
+  jose@6.2.19:
+    resolution: {integrity: sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q==}
 
   js-cookie@3.0.7:
     resolution: {integrity: sha512-z/wZZgDrkNV1eA0ULjM/F9/50Ya8fbzgKneSpoPsXSGd0KnpdtHfOZWK+GcwLk+EZbS4F9RBhU+K2RgzuDaItw==}
@@ -22562,6 +22565,8 @@ snapshots:
   jose@5.10.0: {}
 
   jose@5.2.3: {}
+
+  jose@6.2.19: {}
 
   js-cookie@3.0.7: {}
 

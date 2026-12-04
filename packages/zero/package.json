@@ -154,7 +154,7 @@
     "eventemitter3": "^5.0.4",
     "fastify": "^5.12.7",
     "is-in-subnet": "^4.0.1",
-    "jose": "^5.10.0",
+    "jose": "^6.2.19",
     "json-custom-numbers": "^3.1.1",
     "kasi": "^1.1.2",
     "nanoid": "^5.1.16",

@@ -6,13 +6,15 @@ import {
   type JWK,
   type JWTClaimVerificationOptions,
   type JWTPayload,
-  type KeyLike,
+  type KeyInput,
 } from 'jose';
 import type {LegacyJWTAuthConfig} from '../config/zero-config.ts';
 
 /** @deprecated */
 export async function createJwkPair() {
-  const {publicKey, privateKey} = await generateKeyPair('PS256');
+  const {publicKey, privateKey} = await generateKeyPair('PS256', {
+    extractable: true,
+  });
 
   const privateJwk = await exportJWK(privateKey);
   const publicJwk = await exportJWK(publicKey);
@@ -80,7 +82,7 @@ function loadSecret(secret: string) {
 
 async function verifyTokenImpl(
   token: string,
-  verifyKey: Uint8Array | KeyLike | JWK,
+  verifyKey: KeyInput,
   verifyOptions: JWTClaimVerificationOptions,
 ): Promise<JWTPayload> {
   const {payload} = await jwtVerify(token, verifyKey, verifyOptions);
