@@ -1824,22 +1824,6 @@ importers:
         specifier: ^5.0.5
         version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@24.19.4)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(vite@8.3.4(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.22.0)(yaml@2.9.1))
 
-  prod/sst:
-    dependencies:
-      '@dotenvx/dotenvx':
-        specifier: ^1.66.0
-        version: 1.66.0
-      sst:
-        specifier: 3.8.9
-        version: 3.8.9
-    devDependencies:
-      '@types/aws-lambda':
-        specifier: 8.10.147
-        version: 8.10.147
-      oxfmt:
-        specifier: ^0.74.0
-        version: 0.74.0
-
   scripts:
     devDependencies:
       '@types/node':
@@ -6340,9 +6324,6 @@ packages:
   '@types/aria-query@5.0.4':
     resolution: {integrity: sha512-rfT93uj5s0PRL7EzccGMs3brplhcrghnDoV26NqKhCAS1hVo+WdNsPvE/yb6ilfr5hi2MEk6d5EWJTKdxg8jVw==}
 
-  '@types/aws-lambda@8.10.147':
-    resolution: {integrity: sha512-nD0Z9fNIZcxYX5Mai2CTmFD7wX7UldCkW2ezCF8D1T5hdiLsnTWDGRpfRYntU6VjTdLQjOvyszru7I1c1oCQew==}
-
   '@types/aws-lambda@8.10.164':
     resolution: {integrity: sha512-XOnrazWcOd6yWPnR7DxqCBPPYciDjHq+NN8LPwwqBCJNXLyPJgKo47fZpJ113+oyAn9Zti0Cf6H4k6yPcE3WFg==}
 
@@ -7113,9 +7094,6 @@ packages:
   aws-ssl-profiles@1.1.2:
     resolution: {integrity: sha512-NZKeq9AfyQvEeNlN0zSYAaWrmBffJh3IELMZfRpJVWgrpEbtEpnjvzqBPf+mxoI287JohRDoa+/nsfqqiZmF6g==}
     engines: {node: '>= 6.0.0'}
-
-  aws4fetch@1.0.20:
-    resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
 
   b4a@1.8.1:
     resolution: {integrity: sha512-aiqre1Nr0B/6DgE2N5vwTc+2/oQZ4Wh1t4NznYY4E00y8LCt6NqdRv81so00oo27D8MVKTpUa/MwUUtBLXCoDw==}
@@ -9548,14 +9526,8 @@ packages:
   joi@17.13.9:
     resolution: {integrity: sha512-llFCT2rVtfwgBCaIqxtjim+iHqrgss4ONiGSYiiGH9jnjWq90ppSRffqmqKvwpa8W+YfILyQV6XyGcegXX2T4g==}
 
-  jose@4.15.9:
-    resolution: {integrity: sha512-1vUQX+IdDMVPj4k8kOxgUqlcK518yluMuGZwqlr44FS1ppZB/5GWh4rZG89erpOBOJjU/OBsnCVFfapsRz6nEA==}
-
   jose@5.10.0:
     resolution: {integrity: sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==}
-
-  jose@5.2.3:
-    resolution: {integrity: sha512-KUXdbctm1uHVL8BYhnyHkgp3zDX5KW8ZhAKVFEfUbU2P8Alpzjb+48hHvjOdQIyPshoblhzsuqOwEEAbtHVirA==}
 
   jose@6.2.19:
     resolution: {integrity: sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q==}
@@ -10407,10 +10379,6 @@ packages:
     resolution: {integrity: sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg==}
     engines: {node: '>=0.10.0'}
 
-  object-hash@2.2.0:
-    resolution: {integrity: sha512-gScRMn0bS5fH+IuwyIFgnh9zBdo4DV+6GhygmWM9HyNJSgS0hScp1f5vjtm7oIIOiT9trXrShAkLFSc2IqKNgw==}
-    engines: {node: '>= 6'}
-
   object-hash@3.0.0:
     resolution: {integrity: sha512-RSn9F68PjH9HqtltsSnqYC1XXoWe9Bju5+213R98cNGttag9q9yAOTzdbsqvIa7aNm5WffBZFpWYr2aWrklWAw==}
     engines: {node: '>= 6'}
@@ -10443,10 +10411,6 @@ packages:
 
   ohash@2.0.11:
     resolution: {integrity: sha512-RdR9FQrFwNBNXAr4GixM8YaRZRJ5PUWbKYbE5eOsrwAjJW0q2REGcf79oYPsLyskQCZG1PLN+S/K1V00joZAoQ==}
-
-  oidc-token-hash@5.2.0:
-    resolution: {integrity: sha512-6gj2m8cJZ+iSW8bm0FXdGF0YhIQbKrfP4yWTNzxc31U6MOjfEmB1rHvlYvxI1B7t7BCi1F2vYTT6YhtQRG4hxw==}
-    engines: {node: ^10.13.0 || >=12.0.0}
 
   on-exit-leak-free@2.1.2:
     resolution: {integrity: sha512-0eJJY6hXLGf1udHwfNftBqH+g73EU4B504nZeKpz1sYRKafAghwxEJunB2O7rDZkL4PGfsMVnTXZ2EjibbqcsA==}
@@ -10486,9 +10450,6 @@ packages:
   opener@1.5.2:
     resolution: {integrity: sha512-ur5UIdyw5Y7yEj9wLzhqXiy6GZ3Mwx0yGI+5sMn2r0N0v3cKJvUmFH5yPP+WXh9e0xfyzyJX95D8l088DNFj7A==}
     hasBin: true
-
-  openid-client@5.6.4:
-    resolution: {integrity: sha512-T1h3B10BRPKfcObdBklX639tVz+xh34O7GjofqrqiAQdm7eHsQ00ih18x6wuJ/E6FxdtS2u3FmUGPDeEcMwzNA==}
 
   ora@3.4.0:
     resolution: {integrity: sha512-eNwHudNbO1folBP3JsZ19v9azXWtQZjICdr3Q0TDPIaeBQ3mXLrh54wM+er0+hSp+dWKf+Z8KM58CYzEyIYxYg==}
@@ -12211,35 +12172,6 @@ packages:
   ssh2@1.17.0:
     resolution: {integrity: sha512-wPldCk3asibAjQ/kziWQQt1Wh3PgDFpC0XpwclzKcdT1vql6KeYxf5LIt4nlFkUeR8WuphYMKqUA56X4rjbfgQ==}
     engines: {node: '>=10.16.0'}
-
-  sst-darwin-arm64@3.8.9:
-    resolution: {integrity: sha512-2NZfaG0NkxYgRtgesNHNvt3ebGk6SSFig9CUORSq6sCpjvhPzhNJFM5SaNqQtuxvOzuePhQ1KI+eFsdo0kjbdw==}
-    cpu: [arm64]
-    os: [darwin]
-
-  sst-darwin-x64@3.8.9:
-    resolution: {integrity: sha512-Qwcrn/r3pv0+zOnT0eXP89Tv7/HdMfJd6IdPnM1tjiwSy997XkETyJu/HgCpDcG3t2gjgJQcuIN1T56DueVCeg==}
-    cpu: [x64]
-    os: [darwin]
-
-  sst-linux-arm64@3.8.9:
-    resolution: {integrity: sha512-bhHfNn7y+YUxxOl0vKgncYMoltBClQt/rn2SewBxGKu4iJHRNQYaNCfhnx8wOmshH1fm8cgKM+vV24jEu+MkkA==}
-    cpu: [arm64]
-    os: [linux]
-
-  sst-linux-x64@3.8.9:
-    resolution: {integrity: sha512-MxgHb1R4rGj7Uo/EeQkZWUhCwIH0gCHaHNI4PS8OU/QO3fIMXcWVz/zDF0MtEsH8khTka8NUziaLYkmSKaBlkQ==}
-    cpu: [x64]
-    os: [linux]
-
-  sst-linux-x86@3.8.9:
-    resolution: {integrity: sha512-EH7ukIaLj5BXrJQKxV7oYb3kduIbykMkWI3bgPD3mBu+UksT8pE7UY0Awb9p8lkLW90ZYaPv03CiOkvGvXJeDQ==}
-    cpu: [x86]
-    os: [linux]
-
-  sst@3.8.9:
-    resolution: {integrity: sha512-4gcCaHy6v28+NFALic5PwrVMNHDIaCU00Mw6yjbnz8yczY6OaVrWY5YucdQaynOf7u544VNVe8k5/1c1/5Zk8Q==}
-    hasBin: true
 
   stackframe@1.3.4:
     resolution: {integrity: sha512-oeVtt7eWQS+Na6F//S4kJ2K2VbRlS9D43mAlMyVpVWovy9o+jfgH8O9agzANzaiLjclA0oYzUXEM4PurhSUChw==}
@@ -19037,8 +18969,6 @@ snapshots:
 
   '@types/aria-query@5.0.4': {}
 
-  '@types/aws-lambda@8.10.147': {}
-
   '@types/aws-lambda@8.10.164': {}
 
   '@types/babel__core@7.20.5':
@@ -19952,8 +19882,6 @@ snapshots:
   await-lock@2.2.2: {}
 
   aws-ssl-profiles@1.1.2: {}
-
-  aws4fetch@1.0.20: {}
 
   b4a@1.8.1: {}
 
@@ -22560,11 +22488,7 @@ snapshots:
       '@sideway/formula': 3.0.1
       '@sideway/pinpoint': 2.0.0
 
-  jose@4.15.9: {}
-
   jose@5.10.0: {}
-
-  jose@5.2.3: {}
 
   jose@6.2.19: {}
 
@@ -23794,8 +23718,6 @@ snapshots:
 
   object-assign@4.1.1: {}
 
-  object-hash@2.2.0: {}
-
   object-hash@3.0.0: {}
 
   object-inspect@1.13.4: {}
@@ -23820,8 +23742,6 @@ snapshots:
   obug@3.0.0: {}
 
   ohash@2.0.11: {}
-
-  oidc-token-hash@5.2.0: {}
 
   on-exit-leak-free@2.1.2: {}
 
@@ -23861,13 +23781,6 @@ snapshots:
       is-wsl: 2.2.0
 
   opener@1.5.2: {}
-
-  openid-client@5.6.4:
-    dependencies:
-      jose: 4.15.9
-      lru-cache: 6.0.0
-      object-hash: 2.2.0
-      oidc-token-hash: 5.2.0
 
   ora@3.4.0:
     dependencies:
@@ -25973,33 +25886,6 @@ snapshots:
     optionalDependencies:
       cpu-features: 0.0.10
       nan: 2.27.0
-
-  sst-darwin-arm64@3.8.9:
-    optional: true
-
-  sst-darwin-x64@3.8.9:
-    optional: true
-
-  sst-linux-arm64@3.8.9:
-    optional: true
-
-  sst-linux-x64@3.8.9:
-    optional: true
-
-  sst-linux-x86@3.8.9:
-    optional: true
-
-  sst@3.8.9:
-    dependencies:
-      aws4fetch: 1.0.20
-      jose: 5.2.3
-      openid-client: 5.6.4
-    optionalDependencies:
-      sst-darwin-arm64: 3.8.9
-      sst-darwin-x64: 3.8.9
-      sst-linux-arm64: 3.8.9
-      sst-linux-x64: 3.8.9
-      sst-linux-x86: 3.8.9
 
   stackframe@1.3.4: {}
 

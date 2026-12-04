@@ -14,5 +14,3 @@ renderer
 vendor
 !/renderer/src/constants.ts
 **/bot-recordings.ts
-.sst
-prod/sst/sst-env.d.ts

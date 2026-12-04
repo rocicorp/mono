@@ -1,7 +1,6 @@
 packages:
   - 'apps/*'
   - 'packages/*'
-  - 'prod/sst'
   - 'scripts'
   - 'tools/*'
 allowBuilds:

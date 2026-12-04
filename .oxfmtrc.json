@@ -26,8 +26,6 @@
     "vendor",
     "!/renderer/src/constants.ts",
     "**/bot-recordings.ts",
-    ".sst",
-    "prod/sst/sst-env.d.ts",
     "apps/zbugs/public/um.js",
     "apps/zbugs/db/migrations/",
     "**/__snapshots__/**",
