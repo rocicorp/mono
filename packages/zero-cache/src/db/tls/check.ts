@@ -378,10 +378,10 @@ export function logResult(baseLc: LogContext, r: DbTlsCheckResult) {
         lc.info?.(`database TLS: the ${what} is verified`, details);
       } else {
         lc.warn?.(
-          `database TLS: connections to the ${what} do not verify its ` +
-            `certificate, although it verifies. Set sslmode=verify-full` +
+          `database TLS: the certificate of the ${what} is valid, but ` +
+            `connections to it do not verify it. Set sslmode=verify-full` +
             (r.provider ? ` or ZERO_DB_TLS_VERIFY=enforce` : '') +
-            ` to require it.`,
+            ` to verify it.`,
           details,
         );
       }
