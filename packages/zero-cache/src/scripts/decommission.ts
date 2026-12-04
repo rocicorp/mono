@@ -2,6 +2,7 @@ import type {LogContext} from '@rocicorp/logger';
 import {logOptions} from '../../../otel/src/log-options.ts';
 import type {Config} from '../../../shared/src/options.ts';
 import {appOptions, shardOptions, zeroOptions} from '../config/zero-config.ts';
+import {configureDbTls} from '../db/tls/settings.ts';
 import {decommissionShard} from '../services/change-source/pg/decommission.ts';
 import {pgClient, type PostgresDB} from '../types/pg.ts';
 import {cdcSchema, cvrSchema, getShardID} from '../types/shards.ts';
@@ -19,15 +20,23 @@ export const decommissionOptions = {
   upstream: {
     db: zeroOptions.upstream.db,
     type: zeroOptions.upstream.type,
+    tlsCa: zeroOptions.upstream.tlsCa,
+    tlsServername: zeroOptions.upstream.tlsServername,
   },
 
   cvr: {
     db: zeroOptions.cvr.db,
+    tlsCa: zeroOptions.cvr.tlsCa,
+    tlsServername: zeroOptions.cvr.tlsServername,
   },
 
   change: {
     db: zeroOptions.change.db,
+    tlsCa: zeroOptions.change.tlsCa,
+    tlsServername: zeroOptions.change.tlsServername,
   },
+
+  dbTlsVerify: zeroOptions.dbTlsVerify,
 
   log: {level: logOptions.level, format: logOptions.format},
 };
@@ -40,6 +49,7 @@ export async function decommissionZero(
 ) {
   const {app, shard} = cfg;
   const shardID = getShardID(cfg);
+  configureDbTls(cfg);
   lc.info?.(`Decommissioning app "${app.id}"`);
 
   if (cfg.upstream.type === 'pg') {

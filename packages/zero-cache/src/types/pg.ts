@@ -17,6 +17,7 @@ import type {LogContext} from '@rocicorp/logger';
 import postgres, {type Notice, type PostgresType} from 'postgres';
 import {BigIntJSON, type JSONValue} from '../../../shared/src/bigint-json.ts';
 import {randInt} from '../../../shared/src/rand.ts';
+import {resolvePgTls} from '../db/tls/settings.ts';
 import {ConfigurationError} from './configuration-error.ts';
 import {
   DATE,
@@ -560,18 +561,9 @@ export function pgClient(
         lc.info?.('pg notice', safeNotice(n));
     }
   };
-  const url = new URL(connectionURI);
-  const sslFlag =
-    url.searchParams.get('ssl') ?? url.searchParams.get('sslmode') ?? 'prefer';
-
-  let ssl: boolean | 'prefer' | {rejectUnauthorized: boolean};
-  if (sslFlag === 'disable' || sslFlag === 'false') {
-    ssl = false;
-  } else if (sslFlag === 'no-verify') {
-    ssl = {rejectUnauthorized: false};
-  } else {
-    ssl = sslFlag as 'prefer';
-  }
+  // See resolvePgTls() for how the URL's sslmode, the configured TLS options
+  // and --db-tls-verify combine.
+  const {ssl} = resolvePgTls(connectionURI);
 
   // Set connections to expire between 5 and 10 minutes to free up state on PG.
   const maxLifetimeSeconds = randInt(5 * 60, 10 * 60);
@@ -677,6 +669,8 @@ function isPostgresStartupConnectionError(e: unknown) {
       'SELF_SIGNED_CERT_IN_CHAIN',
       'DEPTH_ZERO_SELF_SIGNED_CERT',
       'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+      'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+      'CERT_HAS_EXPIRED',
     ].includes(code)
   );
 }

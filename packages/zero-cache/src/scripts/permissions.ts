@@ -31,7 +31,11 @@ export const deployPermissionsOptions = {
     },
 
     type: zeroOptions.upstream.type,
+    tlsCa: zeroOptions.upstream.tlsCa,
+    tlsServername: zeroOptions.upstream.tlsServername,
   },
+
+  dbTlsVerify: zeroOptions.dbTlsVerify,
 
   app: {id: appOptions.id},
 

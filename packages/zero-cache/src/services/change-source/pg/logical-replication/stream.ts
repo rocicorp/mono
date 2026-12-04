@@ -622,7 +622,11 @@ export type PgConnectionConfig = {
   ssl?:
     | boolean
     | string
-    | {rejectUnauthorized?: boolean | undefined}
+    | {
+        rejectUnauthorized?: boolean | undefined;
+        ca?: string[] | undefined;
+        servername?: string | undefined;
+      }
     | undefined;
 };
 
@@ -637,13 +641,21 @@ export function extractConnectionConfig(
     database: opts.database,
     user: opts.user,
     pass: opts.pass,
+    // Only the serializable TLS options (see resolvePgTls()), which are sent
+    // to the slot-keeper process.
     ssl:
       typeof opts.ssl === 'object' && opts.ssl !== null
-        ? {
-            rejectUnauthorized: (
-              opts.ssl as {rejectUnauthorized?: boolean | undefined}
-            ).rejectUnauthorized,
-          }
+        ? (({rejectUnauthorized, ca, servername}) => ({
+            rejectUnauthorized,
+            ...(ca ? {ca} : {}),
+            ...(servername ? {servername} : {}),
+          }))(
+            opts.ssl as {
+              rejectUnauthorized?: boolean | undefined;
+              ca?: string[] | undefined;
+              servername?: string | undefined;
+            },
+          )
         : (opts.ssl as boolean | string | undefined),
   };
 }

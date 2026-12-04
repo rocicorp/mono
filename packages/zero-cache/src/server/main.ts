@@ -6,6 +6,7 @@ import {resolver} from '../../../shared/src/resolver.ts';
 import {runsChangeStreamer} from '../config/normalize.ts';
 import {getNormalizedZeroConfig} from '../config/zero-config.ts';
 import {registerSQLiteCorruptionDiagnosticTarget} from '../db/sqlite-corruption.ts';
+import {checkDbTls, checkTlsRuntime} from '../db/tls/check.ts';
 import {initEventSink} from '../observability/events.ts';
 import {
   exitAfter,
@@ -29,6 +30,7 @@ import {
   subscribeTo,
   type ReplicaFileMode,
 } from '../workers/replicator.ts';
+import {dbTlsTargets} from './db-tls-targets.ts';
 import {createLogContext} from './logging.ts';
 import {startOtelAuto} from './otel-start.ts';
 import {WorkerDispatcher} from './worker-dispatcher.ts';
@@ -84,6 +86,15 @@ export default async function runWorker(
     );
   }
 
+  checkTlsRuntime(lc);
+  // Checks, in the background, how the databases that this process tree
+  // connects to are secured, and logs the result once per start.
+  const runChangeStreamer = runsChangeStreamer(config);
+  const dbTargets = dbTlsTargets(config, numSyncers);
+  void checkDbTls(lc, dbTargets).catch(e =>
+    lc.warn?.('database TLS check failed', e),
+  );
+
   const internalFlags: string[] =
     numSyncers === 0
       ? []
@@ -127,7 +138,6 @@ export default async function runWorker(
   }
 
   const {taskID, litestream} = config;
-  const runChangeStreamer = runsChangeStreamer(config);
   let changeStreamer: Worker | undefined;
 
   if (runChangeStreamer) {

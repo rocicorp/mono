@@ -1,7 +1,7 @@
-import {readFileSync} from 'node:fs';
 import type {SecureContextOptions, SecureVersion} from 'node:tls';
 import type {ClientOptions} from 'ws';
 import type {ZeroConfig} from '../../config/zero-config.ts';
+import {readPEM} from '../../db/tls/settings.ts';
 import type {TLSOptions} from '../http-service.ts';
 
 /**
@@ -31,27 +31,9 @@ type TLSConfig = Pick<
   'tlsCert' | 'tlsKey' | 'tlsCa'
 >;
 
-const PEM_PATTERN = /-----BEGIN [A-Z0-9 ]+-----/;
 const IPV4_LOOPBACK_PATTERN = /^127\.\d+\.\d+\.\d+$/;
 const CERTIFICATE_PATTERN =
   /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/;
-
-/** Returns the PEM that `value` holds, or that the file at `value` holds. */
-function readPEM(flag: string, value: string): string {
-  if (PEM_PATTERN.test(value)) {
-    return value;
-  }
-  let pem;
-  try {
-    pem = readFileSync(value, 'utf8');
-  } catch (e) {
-    throw new Error(`cannot read the ${flag} file: ${String(e)}`, {cause: e});
-  }
-  if (!PEM_PATTERN.test(pem)) {
-    throw new Error(`the ${flag} file ${value} does not contain PEM data`);
-  }
-  return pem;
-}
 
 /**
  * The TLS options with which a change-streamer serves its port, or
