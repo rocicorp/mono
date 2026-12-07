@@ -43,6 +43,7 @@ auditConfig:
     - GHSA-fc5q-39xc-vjpf
 
 minimumReleaseAgeExclude:
+  - '@rocicorp/lock@2.0.2'
   - '@rocicorp/zero-virtual@0.7.0'
   - '@badrap/valita@0.5.5'
   - '@rocicorp/zero-sqlite3@1.2.0'

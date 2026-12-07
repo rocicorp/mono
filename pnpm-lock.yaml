@@ -521,8 +521,8 @@ importers:
   packages/datadog:
     devDependencies:
       '@rocicorp/lock':
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^2.0.2
+        version: 2.0.2
       '@rocicorp/logger':
         specifier: ^6.1.0
         version: 6.1.0
@@ -573,8 +573,8 @@ importers:
         specifier: 0.5.5
         version: 0.5.5
       '@rocicorp/lock':
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^2.0.2
+        version: 2.0.2
       '@rocicorp/logger':
         specifier: ^6.1.0
         version: 6.1.0
@@ -941,8 +941,8 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0
       '@rocicorp/lock':
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^2.0.2
+        version: 2.0.2
       '@rocicorp/logger':
         specifier: ^6.1.0
         version: 6.1.0
@@ -1146,8 +1146,8 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0
       '@rocicorp/lock':
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^2.0.2
+        version: 2.0.2
       '@rocicorp/logger':
         specifier: ^6.1.0
         version: 6.1.0
@@ -1276,8 +1276,8 @@ importers:
   packages/zero-client:
     dependencies:
       '@rocicorp/lock':
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^2.0.2
+        version: 2.0.2
       '@rocicorp/logger':
         specifier: ^6.1.0
         version: 6.1.0
@@ -1983,8 +1983,8 @@ importers:
   tools/sqlite-io-yield-simulator:
     dependencies:
       '@rocicorp/lock':
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^2.0.2
+        version: 2.0.2
       '@rocicorp/logger':
         specifier: ^6.1.0
         version: 6.1.0
@@ -5892,6 +5892,10 @@ packages:
 
   '@rocicorp/lock@2.0.1':
     resolution: {integrity: sha512-dKWMCEPZWrgzeeBsSlihM0bVzc6Oe/wfPIxbl9ZCULDU/o7g9i2Sh9qRWLagDXSZcHBuVV9YLMbjQ1okrp+tYg==}
+    engines: {node: '>=22.0.0'}
+
+  '@rocicorp/lock@2.0.2':
+    resolution: {integrity: sha512-pUwaB5m7Qh3/jrhMSk+HiC7p/uAxku3Gu5NgYNkI5wBhCeJU6VI5rq0xHKIyrPsUhbONEmXuSF45trxy2r9dWg==}
     engines: {node: '>=22.0.0'}
 
   '@rocicorp/logger@6.1.0':
@@ -18506,6 +18510,8 @@ snapshots:
       react: 19.3.1
 
   '@rocicorp/lock@2.0.1': {}
+
+  '@rocicorp/lock@2.0.2': {}
 
   '@rocicorp/logger@6.1.0': {}
 

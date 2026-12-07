@@ -15,7 +15,7 @@
     "check-fmt": "oxfmt --check ."
   },
   "devDependencies": {
-    "@rocicorp/lock": "^2.0.1",
+    "@rocicorp/lock": "^2.0.2",
     "@rocicorp/logger": "^6.1.0",
     "oxfmt": "^0.74.0",
     "shared": "workspace:*",
