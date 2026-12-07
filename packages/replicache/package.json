@@ -74,7 +74,7 @@
   },
   "dependencies": {
     "@badrap/valita": "0.5.5",
-    "@rocicorp/lock": "^2.0.1",
+    "@rocicorp/lock": "^2.0.2",
     "@rocicorp/logger": "^6.1.0"
   },
   "devDependencies": {

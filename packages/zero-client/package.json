@@ -25,7 +25,7 @@
     "check-types:watch": "tsc --watch"
   },
   "dependencies": {
-    "@rocicorp/lock": "^2.0.1",
+    "@rocicorp/lock": "^2.0.2",
     "@rocicorp/logger": "^6.1.0"
   },
   "devDependencies": {
