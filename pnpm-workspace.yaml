@@ -36,10 +36,6 @@ auditConfig:
     # fixed in minimatch 11.0.8, for the same reason as above. Only affects
     # the output of minimatch.escape().
     - GHSA-c859-jr93-m5j4
-    # glob >=9.0.0 <=14.0.1 (10.x and 13.x via the same dev tooling). Only
-    # fixed in glob 14, a new major. The bypass only affects callers that rely
-    # on an AbortSignal to bound a walk.
-    - GHSA-3g3m-2fjr-6pw4
     # picomatch <=4.0.7 (2.x and 4.x via vite, tinyglobby, fdir, micromatch and
     # other dev tooling). No 4.0.8 on npm yet. The ReDoS needs
     # attacker-controlled glob patterns.
@@ -87,7 +83,9 @@ overrides:
   fast-uri@>=4.0.0 <4.2.3: ^4.2.3
   fast-xml-parser@<5.12.1: ^5.12.1
   follow-redirects@>=1.16.0 <1.16.2: ^1.16.2
-  glob@>=13.0.5 <=14.0.5: ^14.0.6
+  # glob 10 callers (rimraf 5 and archiver-utils 5) use glob/globSync/sync,
+  # which remain compatible in glob 14.
+  glob@>=10.0.0 <=14.0.5: ^14.0.6
   hono@<4.13.16: ^4.13.16
   http-proxy-middleware@>=0.8.0 <2.0.12: ^2.0.12
   image-size@>=2.0.0 <2.0.3: ^2.0.3
@@ -96,6 +94,7 @@ overrides:
   lodash@>=4.0.0 <=4.17.23: ^4.17.24
   minimatch@>=10.0.0 <10.2.1: ^10.2.1
   minimatch@>=10.0.0 <10.2.3: ^10.2.3
+  minimatch@>=11.0.6 <11.0.10: ^11.0.10
   mysql2@<3.22.0: ^3.22.0
   nanoid@<3.3.18: ^3.3.18
   node-forge@<1.4.4: ^1.4.4
@@ -113,7 +112,7 @@ overrides:
   undici@<6.24.0: ^6.24.0
   uuid@<11.1.1: ^11.1.1
   valibot@<1.4.2: ^1.4.2
-  websocket-driver@<0.8.1: ^0.8.1
+  websocket-driver@<0.8.3: ^0.8.3
   webpackbar: ^7.0.0
   ws@>=7.0.0 <7.5.14: ^7.5.14
   ws@>=8.0.0 <8.23.0: ^8.23.0
