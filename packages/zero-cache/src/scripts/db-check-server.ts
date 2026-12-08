@@ -1,3 +1,4 @@
+import {X509Certificate} from 'node:crypto';
 import {LogContext, type LogSink} from '@rocicorp/logger';
 import Fastify, {type FastifyInstance} from 'fastify';
 import {logOptions} from '../../../otel/src/log-options.ts';
@@ -5,7 +6,7 @@ import {getLogSink} from '../../../shared/src/logging.ts';
 import {parseOptions, type Config} from '../../../shared/src/options.ts';
 import * as v from '../../../shared/src/valita.ts';
 import {ZERO_ENV_VAR_PREFIX} from '../config/zero-config.ts';
-import {isPEM} from '../db/tls/settings.ts';
+import {isPEM, readPEM} from '../db/tls/settings.ts';
 import {orTimeoutWith} from '../types/timeout.ts';
 import {
   checkDatabases,
@@ -22,6 +23,24 @@ export const dbCheckServerOptions = {
     port: {
       type: v.number().optional(() => 4850),
       desc: [`The port that {bold zero-db-check serve} listens on.`],
+    },
+
+    tlsCert: {
+      type: v.string().optional(),
+      desc: [
+        `The TLS certificate chain to serve HTTPS with, as the path to a PEM`,
+        `file or as the PEM itself. Set it with {bold --db-check-tls-key} to`,
+        `serve TLS 1.3 instead of plain HTTP; requests hold database URLs. The`,
+        `certificate is read at startup, so restart to rotate it.`,
+      ],
+    },
+
+    tlsKey: {
+      type: v.string().optional(),
+      desc: [
+        `The private key of {bold --db-check-tls-cert}, as the path to a PEM`,
+        `file or as the PEM itself.`,
+      ],
     },
 
     maxConcurrentChecks: {
@@ -54,6 +73,9 @@ const checkRequestSchema = v.object({env: v.record(v.string())});
  * - `POST /check` with `{"env": {"ZERO_UPSTREAM_DB": ..., ...}}`: responds
  *   with the {@link DbCheckReport}, or 400 with `{"error": ...}` for an
  *   invalid config.
+ *
+ * With `--db-check-tls-cert` and `--db-check-tls-key` it serves HTTPS, TLS 1.3
+ * only; otherwise plain HTTP.
  *
  * The server has no authentication of its own: it must only be reachable by
  * its intended caller. Each request names the databases to contact, so the
@@ -89,7 +111,18 @@ export function createDbCheckServer(
   const {maxConcurrentChecks} = cfg.dbCheck;
   let running = 0;
 
-  const fastify = Fastify();
+  const tls = serverTLS(cfg.dbCheck);
+  const fastify = tls
+    ? // An https.Server has the interface of the http.Server that the
+      // default FastifyInstance is typed with (as in http-service.ts).
+      (Fastify({https: tls}) as unknown as FastifyInstance)
+    : Fastify();
+  if (tls) {
+    const {fingerprint256} = new X509Certificate(tls.cert);
+    lc.info?.(
+      `serving https with the certificate with sha256 ${fingerprint256}`,
+    );
+  }
   fastify.get('/', (_req, reply) => reply.send('OK'));
   fastify.post('/check', async (req, reply) => {
     const parsed = parseCheckRequest(req.body);
@@ -132,6 +165,27 @@ export function createDbCheckServer(
     }
   });
   return fastify;
+}
+
+function serverTLS({
+  tlsCert,
+  tlsKey,
+}: DbCheckServerConfig['dbCheck']):
+  | {cert: string; key: string; minVersion: 'TLSv1.3'}
+  | undefined {
+  if (tlsCert === undefined && tlsKey === undefined) {
+    return undefined;
+  }
+  if (tlsCert === undefined || tlsKey === undefined) {
+    throw new Error(
+      '--db-check-tls-cert and --db-check-tls-key must be set together',
+    );
+  }
+  return {
+    cert: readPEM('--db-check-tls-cert', tlsCert),
+    key: readPEM('--db-check-tls-key', tlsKey),
+    minVersion: 'TLSv1.3',
+  };
 }
 
 /**
