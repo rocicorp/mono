@@ -12,7 +12,6 @@ import {
   PG_TOO_MANY_CONNECTIONS,
 } from '@drdgvhbh/postgres-error-codes';
 import {PreciseDate} from '@google-cloud/precise-date';
-import {OID} from '@postgresql-typed/oids';
 import type {LogContext} from '@rocicorp/logger';
 import postgres, {type Notice, type PostgresType} from 'postgres';
 import {BigIntJSON, type JSONValue} from '../../../shared/src/bigint-json.ts';
@@ -631,15 +630,6 @@ export async function connectPgClient(
 export function disableStatementTimeout(sql: PostgresTransaction) {
   void sql`SET LOCAL statement_timeout = 0;`.execute().catch(() => {});
 }
-
-export const typeNameByOID: Record<number, string> = Object.freeze(
-  Object.fromEntries(
-    Object.entries(OID).map(([name, oid]) => [
-      oid,
-      name.startsWith('_') ? `${name.substring(1)}[]` : name,
-    ]),
-  ),
-);
 
 export function isPostgresError(e: unknown, ...codes: [string, ...string[]]) {
   return e instanceof postgres.PostgresError && codes.includes(e.code);

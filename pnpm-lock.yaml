@@ -937,9 +937,6 @@ importers:
       '@opentelemetry/semantic-conventions':
         specifier: 1.43.0
         version: 1.43.0
-      '@postgresql-typed/oids':
-        specifier: ^0.2.0
-        version: 0.2.0
       '@rocicorp/lock':
         specifier: ^2.0.2
         version: 2.0.2
@@ -1142,9 +1139,6 @@ importers:
       '@opentelemetry/semantic-conventions':
         specifier: 1.43.0
         version: 1.43.0
-      '@postgresql-typed/oids':
-        specifier: ^0.2.0
-        version: 0.2.0
       '@rocicorp/lock':
         specifier: ^2.0.2
         version: 2.0.2
