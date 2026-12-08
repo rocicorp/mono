@@ -15,6 +15,7 @@
     "src/analyze.ts",
     "src/transform-query.ts",
     "src/zero-out.ts",
+    "src/zero-db-check.ts",
     "../shared/src/env.d.ts"
   ]
 }

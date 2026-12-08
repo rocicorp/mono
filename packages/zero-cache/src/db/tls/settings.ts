@@ -55,9 +55,14 @@ export type DbTlsState = {
 
 const PEM_PATTERN = /-----BEGIN [A-Z0-9 ]+-----/;
 
+/** Whether `value` holds PEM data, rather than naming a file. */
+export function isPEM(value: string): boolean {
+  return PEM_PATTERN.test(value);
+}
+
 /** Returns the PEM that `value` holds, or that the file at `value` holds. */
 export function readPEM(flag: string, value: string): string {
-  if (PEM_PATTERN.test(value)) {
+  if (isPEM(value)) {
     return value;
   }
   let pem;

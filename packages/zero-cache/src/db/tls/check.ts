@@ -26,7 +26,7 @@ export type DbTarget = {
  * - `plaintext`: TLS is disabled by the URL, so it was not contacted.
  * - `unreachable`: the check could not complete a TLS handshake.
  */
-type DbTlsOutcome =
+export type DbTlsOutcome =
   | 'verified'
   | 'unverified'
   | 'tls-declined'
@@ -73,7 +73,7 @@ export type DbTlsCheckResult = {
  * - `DB_TLS_PLAINTEXT`: the URL disables TLS.
  * - `DB_TLS_UNCHECKED`: the check could not complete.
  */
-type DbTlsCheckCode =
+export type DbTlsCheckCode =
   | 'DB_TLS_VERIFIED'
   | 'DB_TLS_VERIFIABLE'
   | 'DB_TLS_UNVERIFIED'
@@ -82,7 +82,7 @@ type DbTlsCheckCode =
   | 'DB_TLS_PLAINTEXT'
   | 'DB_TLS_UNCHECKED';
 
-function dbTlsCheckCode(r: DbTlsCheckResult): DbTlsCheckCode {
+export function dbTlsCheckCode(r: DbTlsCheckResult): DbTlsCheckCode {
   switch (r.outcome) {
     case 'verified':
       return r.connectionsVerify ? 'DB_TLS_VERIFIED' : 'DB_TLS_VERIFIABLE';

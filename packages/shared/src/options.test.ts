@@ -127,6 +127,71 @@ test.each([
     undefined,
   ],
   [
+    'multi-line env values, such as PEM',
+    [],
+    {
+      ['Z_REPLICA_DB_FILE']: '/tmp/env-replica.db',
+      ['Z_LOG_LEVEL']: 'info',
+      ['Z_SHARD_ID']:
+        '-----BEGIN CERTIFICATE-----\nMIIB\r\nszCC AVmg -----END CERTIFICATE-----\n',
+    },
+    false,
+    {
+      port: 4848,
+      replicaDBFile: '/tmp/env-replica.db',
+      log: {level: 'info', format: 'text'},
+      shard: {
+        id: '-----BEGIN CERTIFICATE-----\nMIIB\r\nszCC AVmg -----END CERTIFICATE-----\n',
+        publications: [],
+      },
+      tuple: ['a', 'b'],
+    },
+    {
+      Z_LOG_LEVEL: 'info',
+      Z_LOG_FORMAT: 'text',
+      Z_PORT: '4848',
+      Z_REPLICA_DB_FILE: '/tmp/env-replica.db',
+      Z_SHARD_ID:
+        '-----BEGIN CERTIFICATE-----\nMIIB\r\nszCC AVmg -----END CERTIFICATE-----\n',
+      Z_SHARD_PUBLICATIONS: '',
+      Z_TUPLE: 'a,b',
+    },
+    undefined,
+  ],
+  [
+    'multi-line flag values',
+    [
+      '--replica-db-file',
+      '/tmp/replica.db',
+      '--log-level',
+      'info',
+      `--shard-id=${'-----BEGIN CERTIFICATE-----\nMIIB\r\nszCC AVmg -----END CERTIFICATE-----\n'}`,
+    ],
+    {},
+    false,
+    {
+      port: 4848,
+      replicaDBFile: '/tmp/replica.db',
+      log: {level: 'info', format: 'text'},
+      shard: {
+        id: '-----BEGIN CERTIFICATE-----\nMIIB\r\nszCC AVmg -----END CERTIFICATE-----\n',
+        publications: [],
+      },
+      tuple: ['a', 'b'],
+    },
+    {
+      Z_LOG_LEVEL: 'info',
+      Z_LOG_FORMAT: 'text',
+      Z_PORT: '4848',
+      Z_REPLICA_DB_FILE: '/tmp/replica.db',
+      Z_SHARD_ID:
+        '-----BEGIN CERTIFICATE-----\nMIIB\r\nszCC AVmg -----END CERTIFICATE-----\n',
+      Z_SHARD_PUBLICATIONS: '',
+      Z_TUPLE: 'a,b',
+    },
+    undefined,
+  ],
+  [
     'env values starting with a dash',
     [],
     {
