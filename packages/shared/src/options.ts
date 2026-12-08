@@ -370,7 +370,8 @@ function valueParser(
   logger: OptionalLogger,
   deprecated: string[] | undefined,
 ) {
-  return (input: string) => {
+  return (encoded: string) => {
+    const input = decodeLineBreaks(encoded);
     if (deprecated) {
       logger.warn?.(
         template(
@@ -416,7 +417,7 @@ function parseArgs(
     _unknown: unknown,
     ...config
   } = commandLineArgs(optionDefs, {
-    argv,
+    argv: argv.map(encodeLineBreaks),
     partial: true,
   });
 
@@ -452,7 +453,33 @@ function parseArgs(
     }
   }
 
-  return [result, envObj, unknown] as const;
+  return [result, envObj, unknown?.map(decodeLineBreaks)] as const;
+}
+
+// command-line-args parses `--flag=value` (the form that values from the
+// environment take) with /^(--\S+?)=(.*)/, whose `.` stops at a line break, so
+// a multi-line value such as a PEM certificate would be cut to its first line.
+// Line breaks are encoded while it parses, and decoded by valueParser(). An
+// argument or environment variable can't contain NUL, so nothing else decodes.
+const LINE_BREAKS: Record<string, string> = {
+  '\n': 'n',
+  '\r': 'r',
+  '\u2028': 'l',
+  '\u2029': 'p',
+};
+const LINE_BREAK_CODES = Object.fromEntries(
+  Object.entries(LINE_BREAKS).map(([c, code]) => [code, c]),
+);
+
+function encodeLineBreaks(arg: string): string {
+  return arg.replace(/[\n\r\u2028\u2029]/g, c => `\0${LINE_BREAKS[c]}`);
+}
+
+function decodeLineBreaks(arg: string): string {
+  return arg.replace(
+    /\0([nrlp])/g,
+    (_, code: string) => LINE_BREAK_CODES[code],
+  );
 }
 
 export function flagToEnv(prefix: string, flag: string): string {
