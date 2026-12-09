@@ -175,6 +175,10 @@ export class SolidView implements Output {
   }
 
   destroy(): void {
+    // The store outlives this view: useQuery hands the same setter to the
+    // view of the next query, so nothing may reach it from here on -- in
+    // particular not the completion or failure of this view's query.
+    this.#setState = (() => {}) as SetStoreFunction<State>;
     this.#onDestroy();
   }
 

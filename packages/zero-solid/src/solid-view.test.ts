@@ -2745,3 +2745,46 @@ test('factory', () => {
   view.destroy();
   expect(onDestroy).toHaveBeenCalledTimes(1);
 });
+
+test('a destroyed view does not publish the completion of its query', async () => {
+  // The store outlives the view: useQuery hands the same one to the view of
+  // the next query. A query that completes, or fails, after its view was
+  // destroyed must not be reported as the outcome of that next query.
+  const ms = new MemorySource(
+    'table',
+    {a: {type: 'number'}, b: {type: 'string'}},
+    ['a'],
+  );
+  consume(ms.push(makeSourceChangeAdd({a: 1, b: 'a'})));
+
+  const [state, setState] = createStore<State>([
+    {'': undefined},
+    {type: 'unknown'},
+  ]);
+  const newView = (queryComplete: Promise<true>) =>
+    new SolidView(
+      ms.connect([['a', 'asc']]),
+      () => {},
+      {singular: false, relationships: {}},
+      () => {},
+      queryComplete,
+      () => {},
+      setState,
+      () => {},
+    );
+
+  for (const settle of ['resolve', 'reject'] as const) {
+    const first = resolver<true>();
+    const view = newView(first.promise);
+    if (settle === 'resolve') {
+      first.resolve(true);
+    } else {
+      first.reject({error: 'app', id: 'q', name: 'q', message: 'no'});
+    }
+    view.destroy();
+
+    newView(resolver<true>().promise);
+    await new Promise(r => setTimeout(r, 0));
+    expect(state[1]).toEqual({type: 'unknown'});
+  }
+});
