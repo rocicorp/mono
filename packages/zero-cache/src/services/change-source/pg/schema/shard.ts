@@ -110,7 +110,12 @@ function globalSetup(appID: AppID): string {
   CREATE OR REPLACE FUNCTION ${app}.set_permissions_hash()
   RETURNS TRIGGER AS $$
   BEGIN
-      NEW.hash = md5(NEW.permissions::text);
+      -- SHA-256 rather than md5(), which is unavailable on a Postgres
+      -- built against OpenSSL in FIPS mode. convert_to() rather than a
+      -- ::bytea cast, which parses the text as bytea escape syntax: a
+      -- backslash in the JSONB text (from an escaped quote, say) would
+      -- then error or hash the wrong bytes.
+      NEW.hash = encode(sha256(convert_to(NEW.permissions::text, 'UTF8')), 'hex');
       RETURN NEW;
   END;
   $$ LANGUAGE plpgsql;
