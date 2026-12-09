@@ -271,10 +271,15 @@ export class SolidView implements Output {
   }
 
   #applyChanges<T>(changes: Iterable<T>, mapper: (v: T) => ViewChange): void {
+    // Through the path of the rows. Given a function for the whole state,
+    // Solid walks every row in the store to unwrap the result, whatever the
+    // function changed: about 5 ms for 3000 rows, which this would otherwise
+    // cost on every transaction.
     this.#setState(
-      produce((draftState: State) => {
-        this.#applyChangesToRoot<T>(changes, mapper, draftState[0]);
-        if (isEmptyRoot(draftState[0])) {
+      0,
+      produce((root: Entry) => {
+        this.#applyChangesToRoot<T>(changes, mapper, root);
+        if (isEmptyRoot(root)) {
           this.#builderRoot = this.#createEmptyRoot();
         }
       }),
