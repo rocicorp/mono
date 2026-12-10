@@ -35,7 +35,17 @@ export function publishedSchemaQuery(
   //   generated columns from the list.
   return (
     /*sql*/ `
-WITH published_columns AS (SELECT 
+WITH RECURSIVE
+-- numeric, time and timetz, and the arrays of and domains over them, found once
+-- by walking up from those types rather than down from every indexed column.
+lossy_types(oid) AS (
+  SELECT unnest(ARRAY[1700, 1083, 1266]::oid[])
+  UNION
+  SELECT t.oid FROM pg_type t JOIN lossy_types ON lossy_types.oid =
+      CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.typelem END
+    WHERE t.typtype = 'd' OR (t.typcategory = 'A' AND t.typelem != 0)
+),
+published_columns AS (SELECT 
   pc.oid::int8 AS "oid",
   nspname AS "schema",
   pc.relnamespace::int8 AS "schemaOID" ,
@@ -187,16 +197,7 @@ tables AS (SELECT json_build_object(
     JOIN pg_index ON pg_index.indexrelid = pc.oid
     JOIN LATERAL (
       SELECT array_agg(attname) as attnames, array_agg(attgenerated != '') as generated,
-          -- numeric, time and timetz, and the arrays of and domains over them
-          bool_or(EXISTS (
-            WITH RECURSIVE types(oid) AS (
-              SELECT atttypid
-              UNION ALL
-              SELECT CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.typelem END
-                FROM types JOIN pg_type t ON t.oid = types.oid
-                WHERE t.typtype = 'd' OR (t.typcategory = 'A' AND t.typelem != 0)
-            ) SELECT 1 FROM types WHERE types.oid IN (1700, 1083, 1266)
-          )) as lossy
+          bool_or(atttypid IN (SELECT oid FROM lossy_types)) as lossy
         FROM pg_attribute
         WHERE attrelid = pg_index.indrelid
           AND attnum = ANY( (pg_index.indkey::smallint[] )[:pg_index.indnkeyatts - 1] )
