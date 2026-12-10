@@ -109,7 +109,11 @@ export function ZeroProvider<
 
     hasAuth();
 
-    const [local, options] = splitProps(props, ['children', 'auth', 'init']);
+    const [local, rest] = splitProps(props, ['children', 'auth', 'init']);
+    // The type `splitProps` returns adds `undefined` to the optional
+    // properties, which `ZeroOptions` does not accept once an app registers its
+    // `DefaultTypes`.
+    const options = rest as ZeroOptions<S, MD, Context>;
 
     const authValue = untrack(auth);
     prevAuth = authValue;
