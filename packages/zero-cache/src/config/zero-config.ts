@@ -1498,54 +1498,64 @@ export const zeroOptions = {
   },
 
   litestream: {
+    // Hide legacy options without parser deprecation warnings: the image sets
+    // both versions' executable/config paths even when only V5 is used.
+    /** @deprecated Litestream v0.3.x backups and restores. */
     executable: {
       type: v.string().optional(),
+      hidden: true,
       desc: [
-        `Path to the {bold litestream} executable. This must be built from the`,
-        `{bold rocicorp/litestream} fork. Support for the official binary at v0.5.x`,
-        `is planned.`,
+        `Path to the Litestream v0.3.x executable from the`,
+        `{bold rocicorp/litestream} fork. Only used for legacy backups and restores.`,
+        `For v0.5.x, use {bold ZERO_LITESTREAM_EXECUTABLE_V5}.`,
       ],
     },
 
     executableV5: {
       type: v.string().optional(),
       desc: [
-        `The v0.5.x litestream executable which is used for restoring the backup`,
-        `backup when {bold ZERO_LITESTREAM_RESTORE_USING_V5} is specified.`,
-        `litestream v0.5.8+ can restore from both v0.3.x and v0.5.x backup formats,`,
-        `affording forwards compatibility with a future zero-cache`,
-        `version that will use litestream v0.5.x to backup the replica.`,
+        `Path to the Litestream v0.5.x executable from the {bold rocicorp/litestream}`,
+        `fork, used for backups and restores by default. Included in the official Zero image.`,
+        ``,
+        `v0.5.x can restore unencrypted v0.3.x backups. Age-encrypted v0.3.x backups`,
+        `require the legacy restore path. v0.3.x cannot restore v0.5.x backups.`,
+        ``,
+        `Litestream v0.3.x is deprecated. To keep legacy backups and restores when upgrading,`,
+        `set the following on every node:`,
+        `  {bold ZERO_UPSTREAM_PG_HIGH_AVAILABILITY_REPLICATION=false}`,
+        `  {bold ZERO_UPSTREAM_PG_REPLICATION_SLOT_PER_REPLICA=false}`,
+        `  {bold ZERO_LITESTREAM_BACKUP_USING_V5=false}`,
+        `  {bold ZERO_LITESTREAM_RESTORE_USING_V5=false}`,
+        `Run one replication-manager and keep the existing backup URL, storage credentials,`,
+        `and {bold ZERO_CHANGE_DB} (defaults to the upstream database). Outside the official image, set`,
+        `{bold ZERO_LITESTREAM_EXECUTABLE} and {bold ZERO_LITESTREAM_CONFIG_PATH}`,
+        `to the Rocicorp v0.3.x executable and YAML config.`,
+        ``,
+        `After running high-availability replication, follow the rollback procedure first:`,
+        `https://zero.rocicorp.dev/docs/self-host#rolling-back-high-availability-replication`,
       ],
     },
 
+    /** @deprecated Compatibility switch for Litestream v0.3.x restores. */
     restoreUsingV5: {
       type: v.boolean().optional(() => true),
+      hidden: true,
       desc: [
-        `Restores the backup using the {bold ZERO_LITESTREAM_EXECUTABLE_V5} if specified.`,
-        `This provides a recovery path if rolling back from {bold ZERO_LITESTREAM_BACKUP_USING_V5}`,
-        `as v5 restores from both v3 and v5 backups (whichever is more recent).`,
+        `Set to false for legacy v0.3.x restores, including age-encrypted backups.`,
+        `See {bold ZERO_LITESTREAM_EXECUTABLE_V5} for the full legacy configuration.`,
+        `High-availability replication overrides this setting to true.`,
       ],
     },
 
+    /** @deprecated Compatibility switch for Litestream v0.3.x backups. */
     backupUsingV5: {
       type: v.boolean().optional(() => true),
+      hidden: true,
       desc: [
-        `Backs up the replica using Litestream v0.5.x. This is required for (upcoming)`,
-        `high-availability replication. Set to false to revert to Litestream v0.3.x backups.`,
-        ``,
-        `zero-cache requests an incremental backup every`,
-        `{bold ZERO_LITESTREAM_INCREMENTAL_BACKUP_INTERVAL_SECONDS} and only acknowledges`,
-        `changes upstream once a backup containing them has completed.`,
-        ``,
-        `Litestream v0.5.x allows only one writer per backup location, so each`,
-        `replication-manager backs up to its own subfolder of the backup URL. Subfolders`,
-        `left by previous replication-managers are not cleaned up automatically; that is`,
-        `up to the operator. The simplest approach is a lifecycle expiration rule on the`,
-        `object store (e.g. S3). Every file needed for a restore is at most about`,
-        `{bold ZERO_LITESTREAM_SNAPSHOT_BACKUP_INTERVAL_HOURS} old, so an expiration of at`,
-        `least twice that interval is safe.`,
-        ``,
-        `Requires {bold ZERO_LITESTREAM_RESTORE_USING_V5} (enabled by default).`,
+        `Set to false for legacy v0.3.x backups.`,
+        `See {bold ZERO_LITESTREAM_EXECUTABLE_V5} for the full legacy configuration.`,
+        `High-availability replication overrides this setting to true.`,
+        `When true, requires {bold ZERO_LITESTREAM_RESTORE_USING_V5=true}.`,
       ],
     },
 
@@ -1564,14 +1574,17 @@ export const zeroOptions = {
       ],
     },
 
+    /** @deprecated Litestream v0.3.x configuration. */
     configPath: {
       type: v.string().optional(() => './src/services/litestream/config.yml'),
+      hidden: true,
       desc: [
-        `Path to the litestream yaml config file. zero-cache will run this with its`,
+        `Path to the Litestream v0.3.x YAML config file.`,
+        `For v0.5.x, use {bold ZERO_LITESTREAM_CONFIG_PATH_V5}. zero-cache runs this with its`,
         `environment variables, which can be referenced in the file via $\\{ENV\\}`,
         `substitution, for example:`,
         `* {bold ZERO_REPLICA_FILE} for the db path`,
-        `* {bold ZERO_LITESTREAM_BACKUP_LOCATION} for the db replica url`,
+        `* {bold ZERO_LITESTREAM_BACKUP_URL} for the db replica url`,
         `* {bold ZERO_LITESTREAM_LOG_LEVEL} for the log level`,
         `* {bold ZERO_LOG_FORMAT} for the log type`,
       ],
@@ -1586,7 +1599,7 @@ export const zeroOptions = {
         `environment variables, which can be referenced in the file via $\\{ENV\\}`,
         `substitution, for example:`,
         `* {bold ZERO_REPLICA_FILE} for the db path`,
-        `* {bold ZERO_LITESTREAM_BACKUP_LOCATION} for the db replica url`,
+        `* {bold ZERO_LITESTREAM_BACKUP_URL} for the db replica url`,
         `* {bold ZERO_LITESTREAM_LOG_LEVEL} for the log level`,
         `* {bold ZERO_LOG_FORMAT} for the log type`,
       ],
@@ -1604,6 +1617,11 @@ export const zeroOptions = {
         `The location of the litestream backup, usually an {bold s3://} URL.`,
         `This is only consulted by the {bold replication-manager}.`,
         `{bold view-syncers} receive this information from the {bold replication-manager}.`,
+        ``,
+        `With v0.5.x, use the same folder URL ending in / on all replication-managers.`,
+        `Each manager writes to its own subfolder. To clean up old backups, use an`,
+        `object-store lifecycle expiration of at least twice`,
+        `{bold ZERO_LITESTREAM_SNAPSHOT_BACKUP_INTERVAL_HOURS}.`,
       ],
     },
 
@@ -1645,7 +1663,7 @@ export const zeroOptions = {
       desc: [
         `The size of the WAL file at which litestream performs background, best-effort (PASSIVE)`,
         `SQLite checkpoints to apply the writes in the WAL to the main database file. Checkpoints`,
-        `result in new WAL (v3) or LTS (v5) files that are then backed up asynchronously.`,
+        `result in new LTX files (WAL segments with legacy v0.3.x) that are then backed up asynchronously.`,
         ``,
         `Note that these PASSIVE checkpoints are skipped if a write is in progress, so high writes rates`,
         `can precipitate runaway wal growth. Also see {bold ZERO_LITESTREAM_FORCE_CHECKPOINT_THRESHOLD_MB}`,
@@ -1654,14 +1672,16 @@ export const zeroOptions = {
 
     minCheckpointPageCount: {
       type: v.number().optional(),
-      deprecated: [`Use {bold ZERO_CHECKPOINT_THRESHOLD_MB}`],
+      deprecated: [`Use {bold ZERO_LITESTREAM_CHECKPOINT_THRESHOLD_MB}`],
       hidden: true,
     },
 
+    /** @deprecated Only used for Litestream v0.3.x backups. */
     maxCheckpointPageCount: {
       type: v.number().optional(),
+      hidden: true,
       desc: [
-        `The WAL page count at which SQLite performs a RESTART checkpoint, which`,
+        `The WAL page count at which Litestream v0.3.x performs a RESTART checkpoint, which`,
         `blocks writers until complete. Defaults to {bold minCheckpointPageCount * 10}.`,
         `Set to {bold 0} to disable RESTART checkpoints entirely.`,
         ``,
@@ -1711,17 +1731,18 @@ export const zeroOptions = {
       ],
     },
 
+    /** @deprecated Only used for Litestream v0.3.x backups. */
     incrementalBackupIntervalMinutes: {
       type: v.number().optional(() => 15),
+      hidden: true,
       desc: [
-        `The interval between incremental v3 backups of the replica. Shorter intervals`,
+        `The interval between incremental v0.3.x backups of the replica. Shorter intervals`,
         `reduce the amount of change history that needs to be replayed when catching`,
         `up a new view-syncer, at the expense of increasing the number of files needed`,
         `to download for the initial litestream restore.`,
         ``,
-        `This option only applies to litestream v3 backups and will be deprecated/removed`,
-        `once the zero-cache is transitioned to litestream v5. For configuring v5 backup`,
-        `frequency, use {bold ZERO_LITESTREAM_INCREMENTAL_BACKUP_INTERVAL_SECONDS}.`,
+        `Ignored for v0.5.x backups. Use {bold ZERO_LITESTREAM_INCREMENTAL_BACKUP_INTERVAL_SECONDS}`,
+        `to configure v0.5.x backup frequency.`,
       ],
     },
 
@@ -1755,7 +1776,7 @@ export const zeroOptions = {
         `(e.g. per-replication slot wal records). The default value of 15 seconds targets`,
         `an s3 API cost of ~$1/month (not counting storage costs).`,
         ``,
-        `This option only applies to litestream v5 backups. For v3 backups, use`,
+        `This option only applies to litestream v5 backups. For deprecated v0.3.x backups, use`,
         `{bold ZERO_LITESTREAM_INCREMENTAL_BACKUP_INTERVAL_MINUTES}.`,
       ],
     },
