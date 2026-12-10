@@ -9,6 +9,7 @@ import type {Writable} from '../../../shared/src/writable.ts';
 import type {Row} from '../../../zero-protocol/src/data.ts';
 import {AGGREGATE_VALUE_COLUMN} from './aggregate.ts';
 import {type Comparator, type Node} from './data.ts';
+import {rowEqualsForCompoundKey} from './join-utils.ts';
 import {skipYields} from './operator.ts';
 import type {SourceSchema} from './schema.ts';
 import type {Entry, Format} from './view.ts';
@@ -437,7 +438,14 @@ function applyChangeInternal<M extends Mutate>(
     case 'edit': {
       if (singular) {
         const existing = getSingularEntry(parentEntry, relationship);
-        const newEntry = applyEdit(existing, change, schema, withIDs, mutate);
+        const newEntry = applyEdit(
+          existing,
+          change,
+          schema,
+          withIDs,
+          mutate,
+          false,
+        );
         return setRelation(mutate, parentEntry, relationship, newEntry);
       } else {
         const view = getChildEntryList(parentEntry, relationship);
@@ -472,6 +480,7 @@ function applyChangeInternal<M extends Mutate>(
               schema,
               withIDs,
               mutate,
+              false,
             );
             return setRelation(
               mutate,
@@ -505,6 +514,7 @@ function applyChangeInternal<M extends Mutate>(
                 schema,
                 withIDs,
                 mutate,
+                false,
               );
               const updatedEntry = setRefCount(
                 mutate,
@@ -525,6 +535,7 @@ function applyChangeInternal<M extends Mutate>(
                 schema,
                 withIDs,
                 mutate,
+                newRefCount > 0,
               );
               const movedEntry = setRefCount(mutate, editedEntry, 1);
               return setRelation(
@@ -549,6 +560,7 @@ function applyChangeInternal<M extends Mutate>(
             schema,
             withIDs,
             mutate,
+            false,
           );
           return setRelation(
             mutate,
@@ -564,19 +576,36 @@ function applyChangeInternal<M extends Mutate>(
   }
 }
 
+/**
+ * Applies an edit to `existing` and returns the edited entry, which is
+ * `existing` itself when it may be mutated.
+ *
+ * @param existingStays Whether `existing` stays in the view as it is, for the
+ *   other paths that reach the row. The edited row is then an entry of its
+ *   own.
+ */
 function applyEdit<M extends Mutate>(
   existing: MetaEntry<M>,
   change: EditViewChange,
   schema: SourceSchema,
   withIDs: WithIDs,
   mutate: Mutate,
+  existingStays: boolean,
 ): MetaEntry<M> {
   // In-place edit is safe when fully mutating or when `existing` was already
   // created/cloned in this transaction (copy-on-write). A primary-key change
-  // always needs a fresh entry so identity tracks the new key.
+  // always needs a fresh entry so identity tracks the new key. A change of
+  // position alone does not: the entry moves, and whoever holds it sees only
+  // the columns that changed.
   const canMutate = mutate || owns(existing);
   const newEntry: MutableMetaEntry =
-    canMutate && schema.compareRows(change.oldNode.row, change.node.row) === 0
+    canMutate &&
+    !existingStays &&
+    rowEqualsForCompoundKey(
+      change.oldNode.row,
+      change.node.row,
+      schema.primaryKey,
+    )
       ? Object.assign(existing, change.node.row)
       : track({...existing, ...change.node.row});
 
