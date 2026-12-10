@@ -23,7 +23,8 @@ import {
   refCountSymbol,
   type QueryDelegate,
 } from './bindings.ts';
-import {useQuery, type QueryResult, type UseQueryOptions} from './use-query.ts';
+import type {QueryResult, UseQueryOptions} from './query-result.ts';
+import {useQuery} from './use-query.ts';
 import {ZeroProvider} from './use-zero.ts';
 import {
   createSchema,

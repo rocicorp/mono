@@ -117,5 +117,6 @@ jobs:
           --filter @rocicorp/zero-events
           --filter zero-react
           --filter zero-solid
+          --filter zero-solid2
           --filter shared
           run test

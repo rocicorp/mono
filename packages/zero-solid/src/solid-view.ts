@@ -1,11 +1,9 @@
-import {produce, reconcile, type SetStoreFunction} from 'solid-js/store';
 import {emptyArray} from '../../shared/src/sentinels.ts';
 import {ChangeIndex} from '../../zql/src/ivm/change-index.ts';
 import {ChangeType} from '../../zql/src/ivm/change-type.ts';
 import {
   applyChange,
   emptyViewValue,
-  idSymbol,
   skipYields,
   type ViewChange,
 } from './bindings.ts';
@@ -28,9 +26,39 @@ import {
 
 export type State = [Entry, QueryResultDetails];
 
+/**
+ * The reactive store a {@link SolidView} publishes to. Solid 1 and Solid 2
+ * have incompatible store APIs, so each binding supplies its own
+ * implementation and the view itself stays free of `solid-js` imports.
+ */
+export interface ViewStore {
+  /**
+   * Replaces the rows. They are matched to the ones already in the store by
+   * their id (`idSymbol`), so unchanged rows keep their identity.
+   */
+  setRoot(root: Entry): void;
+
+  /** Mutates the rows in place. */
+  updateRoot(update: (root: Entry) => void): void;
+
+  /** Replaces the result details with what `update` returns. */
+  updateDetails(update: (prev: QueryResultDetails) => QueryResultDetails): void;
+}
+
 const COMPLETE: QueryResultDetails = Object.freeze({type: 'complete'});
 export const UNKNOWN: QueryResultDetails = Object.freeze({type: 'unknown'});
 const CACHED: QueryResultDetails = Object.freeze({type: 'cached'});
+
+/**
+ * What a destroyed view publishes to. A query that completes or fails after
+ * its view was destroyed must not write to the store, which by then may hold
+ * the result of the view that replaced it.
+ */
+const CLOSED: ViewStore = {
+  setRoot() {},
+  updateRoot() {},
+  updateDetails() {},
+};
 
 /**
  * SolidView bridges Zero's incremental view updates with Solid's reactive
@@ -44,13 +72,12 @@ const CACHED: QueryResultDetails = Object.freeze({type: 'cached'});
  *
  *   1. BULK INSERT (builderRoot path): When building from empty, we skip
  *      Solid's reactive tracking entirely and build a plain JS object. This is
- *      5x faster for large initial loads. Uses reconcile() to diff the final
- *      result into Solid.
+ *      5x faster for large initial loads. The store diffs the final result
+ *      into Solid.
  *
  *   2. INCREMENTAL UPDATE (#pendingChanges path): For existing views, we queue
- *      changes and apply them in-place within a produce() draft. produce()
- *      creates a mutable draft, applyChange mutates it directly, then produce()
- *      handles diffing and reactivity.
+ *      changes and apply them in-place to the store's draft, which handles
+ *      diffing and reactivity.
  *
  *
  *   push(change)
@@ -71,8 +98,8 @@ const CACHED: QueryResultDetails = Object.freeze({type: 'cached'});
  *               │
  *       ┌───────┴──────────┐
  *       │                  │
- *   builderRoot      produce(draft =>
- *   → reconcile()      applyChange(draft, ..., mutate: true))
+ *   builderRoot      store.updateRoot(draft =>
+ *   → store.setRoot()  applyChange(draft, ..., mutate: true))
  */
 export class SolidView implements Output {
   readonly #input: Input;
@@ -80,7 +107,7 @@ export class SolidView implements Output {
   readonly #onDestroy: () => void;
   readonly #retry: () => void;
 
-  #setState: SetStoreFunction<State>;
+  #store: ViewStore;
 
   // Optimization: if the store is currently empty we build up
   // the view on a plain old JS object stored at #builderRoot, and return
@@ -95,7 +122,9 @@ export class SolidView implements Output {
   // A result type transition requested while row changes are waiting for the
   // next commit. It is applied with them, so a cached claim never reaches the
   // store before the rows it is about.
-  #pendingResultType: ((prev: State) => State) | undefined;
+  #pendingResultType:
+    | ((prev: QueryResultDetails) => QueryResultDetails)
+    | undefined;
   #held = false;
   readonly #updateTTL: (ttl: TTL) => void;
 
@@ -106,7 +135,7 @@ export class SolidView implements Output {
     onDestroy: () => void,
     queryComplete: true | ErroredQuery | Promise<true>,
     updateTTL: (ttl: TTL) => void,
-    setState: SetStoreFunction<State>,
+    store: ViewStore,
     retry: () => void,
   ) {
     this.#input = input;
@@ -125,23 +154,15 @@ export class SolidView implements Output {
       initialRoot,
     );
 
-    this.#setState = setState;
-    this.#setState(
-      reconcile(
-        [
-          initialRoot,
-          queryComplete === true
-            ? COMPLETE
-            : 'error' in queryComplete
-              ? this.#makeError(queryComplete)
-              : UNKNOWN,
-        ],
-        {
-          // solidjs's types want a string, but a symbol works
-          key: idSymbol as unknown as string,
-        },
-      ),
-    );
+    this.#store = store;
+    const details =
+      queryComplete === true
+        ? COMPLETE
+        : 'error' in queryComplete
+          ? this.#makeError(queryComplete)
+          : UNKNOWN;
+    store.setRoot(initialRoot);
+    store.updateDetails(() => details);
 
     if (isEmptyRoot(initialRoot)) {
       this.#builderRoot = this.#createEmptyRoot();
@@ -150,12 +171,12 @@ export class SolidView implements Output {
     if (queryComplete !== true && !('error' in queryComplete)) {
       void queryComplete
         .then(() => {
-          this.#setState(prev => [prev[0], COMPLETE]);
+          this.#store.updateDetails(() => COMPLETE);
         })
         .catch((error: ErroredQuery) => {
           // Through the pending path: a deferred attach that fails is
           // published with the commit of its batch, not during it.
-          this.#transitionResultType(prev => [prev[0], this.#makeError(error)]);
+          this.#transitionResultType(() => this.#makeError(error));
         });
     }
   }
@@ -175,10 +196,7 @@ export class SolidView implements Output {
   }
 
   destroy(): void {
-    // The store outlives this view: useQuery hands the same setter to the
-    // view of the next query, so nothing may reach it from here on -- in
-    // particular not the completion or failure of this view's query.
-    this.#setState = (() => {}) as SetStoreFunction<State>;
+    this.#store = CLOSED;
     this.#onDestroy();
   }
 
@@ -190,14 +208,14 @@ export class SolidView implements Output {
    */
   markCached(): void {
     this.#transitionResultType(prev =>
-      prev[1].type === 'unknown' ? [prev[0], CACHED] : prev,
+      prev.type === 'unknown' ? CACHED : prev,
     );
   }
 
   /** The got key was deleted (eviction) before this connection confirmed it. */
   unmarkCached(): void {
     this.#transitionResultType(prev =>
-      prev[1].type === 'cached' ? [prev[0], UNKNOWN] : prev,
+      prev.type === 'cached' ? UNKNOWN : prev,
     );
   }
 
@@ -211,13 +229,15 @@ export class SolidView implements Output {
     this.#held = true;
   }
 
-  #transitionResultType(transition: (prev: State) => State): void {
+  #transitionResultType(
+    transition: (prev: QueryResultDetails) => QueryResultDetails,
+  ): void {
     if (this.#held || this.#hasUncommittedChanges()) {
       // The last requested transition wins; each is a no-op unless the state
       // it expects is current, so the net effect at commit is correct.
       this.#pendingResultType = transition;
     } else {
-      this.#setState(transition);
+      this.#store.updateDetails(transition);
     }
   }
 
@@ -233,13 +253,7 @@ export class SolidView implements Output {
     const builderRoot = this.#builderRoot;
     if (builderRoot) {
       if (!isEmptyRoot(builderRoot)) {
-        this.#setState(
-          0,
-          reconcile(builderRoot, {
-            // solidjs's types want a string, but a symbol works
-            key: idSymbol as unknown as string,
-          }),
-        );
+        this.#store.setRoot(builderRoot);
         this.#builderRoot = undefined;
       }
     } else {
@@ -252,7 +266,7 @@ export class SolidView implements Output {
     const pendingResultType = this.#pendingResultType;
     if (pendingResultType) {
       this.#pendingResultType = undefined;
-      this.#setState(pendingResultType);
+      this.#store.updateDetails(pendingResultType);
     }
   };
 
@@ -261,7 +275,7 @@ export class SolidView implements Output {
     // (because each update of the solid store is quite expensive).  If
     // this.#builderRoot is defined apply the changes to it (we are building
     // from an empty root), otherwise queue the changes to be applied
-    // using produce at the end of the transaction but read the relationships
+    // to the store at the end of the transaction but read the relationships
     // now as they are only valid to read when the push is received.
     if (this.#builderRoot) {
       this.#applyChangeToRoot(
@@ -275,19 +289,12 @@ export class SolidView implements Output {
   }
 
   #applyChanges<T>(changes: Iterable<T>, mapper: (v: T) => ViewChange): void {
-    // Through the path of the rows. Given a function for the whole state,
-    // Solid walks every row in the store to unwrap the result, whatever the
-    // function changed: about 5 ms for 3000 rows, which this would otherwise
-    // cost on every transaction.
-    this.#setState(
-      0,
-      produce((root: Entry) => {
-        this.#applyChangesToRoot<T>(changes, mapper, root);
-        if (isEmptyRoot(root)) {
-          this.#builderRoot = this.#createEmptyRoot();
-        }
-      }),
-    );
+    this.#store.updateRoot(root => {
+      this.#applyChangesToRoot<T>(changes, mapper, root);
+      if (isEmptyRoot(root)) {
+        this.#builderRoot = this.#createEmptyRoot();
+      }
+    });
   }
 
   #applyChangesToRoot<T>(
@@ -375,10 +382,7 @@ function isEmptyRoot(entry: Entry) {
   return data === undefined || (Array.isArray(data) && data.length === 0);
 }
 
-export function createSolidViewFactory(
-  setState: SetStoreFunction<State>,
-  retry?: () => void,
-) {
+export function createSolidViewFactory(store: ViewStore, retry?: () => void) {
   function solidViewFactory<
     TTable extends keyof TSchema['tables'] & string,
     TSchema extends Schema,
@@ -399,7 +403,7 @@ export function createSolidViewFactory(
       onDestroy,
       queryComplete,
       updateTTL,
-      setState,
+      store,
       retry || (() => {}),
     );
   }

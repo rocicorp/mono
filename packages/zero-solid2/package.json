@@ -1,0 +1,38 @@
+{
+  "name": "zero-solid2",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "module": "true",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:chromium": "VITEST_BROWSER=chromium vitest run",
+    "test:chromium:watch": "VITEST_BROWSER=chromium vitest",
+    "test:firefox": "VITEST_BROWSER=firefox vitest run",
+    "test:firefox:watch": "VITEST_BROWSER=firefox vitest",
+    "test:webkit": "VITEST_BROWSER=webkit vitest run",
+    "test:webkit:watch": "VITEST_BROWSER=webkit vitest",
+    "bench": "vitest run --config vitest.config.bench.ts",
+    "check-types": "tsc",
+    "check-types:watch": "tsc --watch",
+    "format": "oxfmt .",
+    "check-format": "oxfmt --check .",
+    "lint": "oxlint --quiet --config ../../oxlint.config.ts",
+    "fmt": "oxfmt .",
+    "check-fmt": "oxfmt --check ."
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@solidjs/web": "^2.0.5",
+    "oxfmt": "^0.74.0",
+    "shared": "workspace:*",
+    "solid-js": "^2.0.5",
+    "vitest": "^5.0.5",
+    "zero-solid": "workspace:*"
+  },
+  "peerDependencies": {
+    "solid-js": "^2.0.5"
+  },
+  "packageManager": "pnpm@11.11.0"
+}

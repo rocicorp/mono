@@ -13,6 +13,7 @@
     "test:firefox:watch": "VITEST_BROWSER=firefox vitest",
     "test:webkit": "VITEST_BROWSER=webkit vitest run",
     "test:webkit:watch": "VITEST_BROWSER=webkit vitest",
+    "bench": "vitest run --config vitest.config.bench.ts",
     "check-types": "tsc",
     "check-types:watch": "tsc --watch",
     "format": "oxfmt .",

@@ -5,6 +5,7 @@
     "src/bindings.ts",
     "src/react.ts",
     "src/solid.ts",
+    "src/solid2.ts",
     "src/react-native.ts",
     "src/sqlite.ts",
     "src/expo-sqlite.ts",

@@ -96,6 +96,10 @@
       "types": "./out/zero/src/solid.d.ts",
       "default": "./out/zero/src/solid.js"
     },
+    "./solid2": {
+      "types": "./out/zero/src/solid2.d.ts",
+      "default": "./out/zero/src/solid2.js"
+    },
     "./sqlite": {
       "types": "./out/zero/src/sqlite.d.ts",
       "default": "./out/zero/src/sqlite.js"
@@ -188,6 +192,7 @@
     "zero-react": "workspace:*",
     "zero-server": "workspace:*",
     "zero-solid": "workspace:*",
+    "zero-solid2": "workspace:*",
     "zqlite": "workspace:*"
   },
   "engines": {

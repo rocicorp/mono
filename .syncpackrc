@@ -1,6 +1,15 @@
 {
   "versionGroups": [
     {
+      "label": "zero-solid2 is the Solid 2 binding. It needs solid-js 2 while zero-solid stays on solid-js 1.",
+      "dependencies": [
+        "solid-js"
+      ],
+      "packages": [
+        "zero-solid2"
+      ]
+    },
+    {
       "label": "OpenTelemetry API 1.10 splits ESM and CommonJS tracing state, leaving tracers created before NodeSDK.start() as no-ops. Keep the published Zero dependency pinned until this is fixed upstream.",
       "dependencies": [
         "@opentelemetry/api"

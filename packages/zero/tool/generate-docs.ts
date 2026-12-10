@@ -25,6 +25,7 @@ const entryPoints = [
   path.resolve(dirname, '../src/zero.ts'),
   path.resolve(dirname, '../src/react.ts'),
   path.resolve(dirname, '../src/solid.ts'),
+  path.resolve(dirname, '../src/solid2.ts'),
 ];
 
 // Explicitly set the tsconfig path to use tsconfig.client.json which includes the entry points
