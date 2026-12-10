@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # supportedArchitectures below makes pnpm fetch the target's platform-specific
 # optional deps (e.g. @oxfmt/binding-linux-arm64-musl) alongside the host's,
 # which postinstall scripts like esbuild's need to validate themselves.
-FROM --platform=$BUILDPLATFORM node:24.23.0-alpine3.23@sha256:5628fc5dfc8988bba1d56977ef27a39c4d42e3f33f6cf59c207e19e1379c8b35 AS deps
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS deps
 
 ARG ZERO_VERSION
 ARG ZERO_PACKAGE
@@ -79,7 +79,10 @@ allowBuilds:
   '@rocicorp/zero-sqlite3': true
   esbuild: true
   protobufjs: true
+minimumReleaseAgeExclude:
+  - ws@8.23.2
 overrides:
+  ws@>=8.0.0 <8.23.2: ^8.23.2
   # gcp-metadata 8 pins gaxios 7.1.3, which still pulls in vulnerable glob and
   # minimatch through rimraf. Later gaxios 7 releases remove that dependency.
   'gcp-metadata@8>gaxios': ^7.3.1
@@ -111,7 +114,7 @@ RUN ZERO_INSTALL_SOURCE="${ZERO_PACKAGE:-$ZERO_VERSION}" && \
     pnpm add @rocicorp/zero@${ZERO_INSTALL_SOURCE}; \
   fi
 
-FROM node:24.23.0-alpine3.23@sha256:5628fc5dfc8988bba1d56977ef27a39c4d42e3f33f6cf59c207e19e1379c8b35
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
 ARG ZERO_VERSION
 

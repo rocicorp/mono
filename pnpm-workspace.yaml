@@ -42,6 +42,7 @@ auditConfig:
     - GHSA-fc5q-39xc-vjpf
 
 minimumReleaseAgeExclude:
+  - 'ws@8.23.2'
   - '@rocicorp/lock@2.0.2'
   - '@rocicorp/zero-virtual@0.7.0'
   - '@badrap/valita@0.5.5'
@@ -117,7 +118,7 @@ overrides:
   websocket-driver@<0.8.3: ^0.8.3
   webpackbar: ^7.0.0
   ws@>=7.0.0 <7.5.14: ^7.5.14
-  ws@>=8.0.0 <8.23.0: ^8.23.0
+  ws@>=8.0.0 <8.23.2: ^8.23.2
   # @expo/cli still depends on zod 3, which has no patched release. It only
   # uses zod APIs that are unchanged in zod 4.
   zod@<4.6.6: ^4.6.6
