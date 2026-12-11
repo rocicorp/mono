@@ -375,8 +375,9 @@ function getIncrementalMigrations(
     },
 
     // v41: Upgrade the DDL event functions to look up published indexes from
-    // their tables, which is faster on databases with many indexes. The schema
-    // they report is unchanged.
+    // their tables, and to find the types that the replica stores with less
+    // precision once rather than for every indexed column. This is faster on
+    // databases with many indexes. The schema they report is unchanged.
     41: {
       migrateSchema: async (lc, sql) => {
         const [{publications}] = await sql<{publications: string[]}[]>`
