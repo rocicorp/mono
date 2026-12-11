@@ -374,17 +374,34 @@ function getIncrementalMigrations(
       },
     },
 
+    // v41: Upgrade the DDL event functions to look up published indexes from
+    // their tables, which is faster on databases with many indexes. The schema
+    // they report is unchanged.
+    41: {
+      migrateSchema: async (lc, sql) => {
+        const [{publications}] = await sql<{publications: string[]}[]>`
+          SELECT publications FROM ${sql(shardConfigTable)}`;
+        await setupTriggers(
+          lc,
+          sql,
+          {...shard, publications},
+          installPartialIndexTriggers,
+        );
+        lc.info?.(`Upgraded DDL event triggers`);
+      },
+    },
+
     // Note: While this is conditional, it always has to be bumped to the last
-    // version. (It was v29, v31, v33, v35, v37, v38, v39 and v40, and is re-run for shards at those
-    // versions when it is bumped, which is harmless as setupTriggers() is
-    // idempotent.)
+    // version. (It was v29, v31, v33, v35, v37, v38, v39, v40 and v41, and is
+    // re-run for shards at those versions when it is bumped, which is harmless
+    // as setupTriggers() is idempotent.)
     ...(installPartialIndexTriggers
       ? {
-          // v41: Upgrade the DDL event triggers to include partial indexes in
+          // v42: Upgrade the DDL event triggers to include partial indexes in
           // schema snapshots. Note that setupTriggers() also refreshes the
           // stored "publishedSchema" so that the change in format does not
           // manifest as a spurious schema change.
-          41: {
+          42: {
             migrateSchema: async (lc, sql) => {
               const [{publications}] = await sql<{publications: string[]}[]>`
                 SELECT publications FROM ${sql(shardConfigTable)}`;
