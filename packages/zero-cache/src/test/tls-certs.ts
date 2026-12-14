@@ -13,13 +13,21 @@ export type TestCert = {
 };
 
 export type TestCerts = {
-  /** The certificate of the CA that issued the other certificates, as PEM. */
+  /** The certificate of the CA that issued `localhost` and `otherHost`, as PEM. */
   ca: string;
   caFile: string;
   /** Valid for `localhost`, `127.0.0.1` and `::1`. */
   localhost: TestCert;
   /** Valid for `replication-manager.test` only. */
   otherHost: TestCert;
+  /**
+   * Self-signed and not a CA: nothing issued it and it can issue nothing, so
+   * it is only trusted where it is itself configured as the CA. Valid for
+   * `localhost` only.
+   */
+  selfSigned: TestCert;
+  /** As `selfSigned`, with another key. */
+  otherSelfSigned: TestCert;
   /** Deletes the files. */
   cleanup: () => void;
 };
@@ -31,8 +39,13 @@ export type TestCerts = {
 export function createTestCerts(): TestCerts {
   const dir = mkdtempSync(join(tmpdir(), 'zero-cache-test-certs-'));
   const path = (name: string) => join(dir, name);
-  const openssl = (...args: string[]) =>
-    execFileSync('openssl', args, {cwd: dir, stdio: 'pipe'});
+  // No argument has a space in it, so each call is written as the command
+  // line it runs, in as many pieces as read well.
+  const openssl = (...command: string[]) =>
+    execFileSync('openssl', command.join(' ').split(' '), {
+      cwd: dir,
+      stdio: 'pipe',
+    });
 
   writeFileSync(
     path('ca.cnf'),
@@ -49,8 +62,8 @@ export function createTestCerts(): TestCerts {
     ].join('\n'),
   );
   openssl(
-    ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2'],
-    ...['-config', 'ca.cnf', '-keyout', 'ca.key', '-out', 'ca.pem'],
+    'req -x509 -newkey rsa:2048 -nodes -days 2',
+    '-config ca.cnf -keyout ca.key -out ca.pem',
   );
 
   function issue(name: string, subjectAltName: string): TestCert {
@@ -66,14 +79,45 @@ export function createTestCerts(): TestCerts {
     );
     writeFileSync(path(`${name}.ext`), `subjectAltName = ${subjectAltName}\n`);
     openssl(
-      ...['req', '-new', '-newkey', 'rsa:2048', '-nodes'],
-      ...['-config', `${name}.cnf`],
-      ...['-keyout', `${name}.key`, '-out', `${name}.csr`],
+      'req -new -newkey rsa:2048 -nodes',
+      `-config ${name}.cnf -keyout ${name}.key -out ${name}.csr`,
     );
     openssl(
-      ...['x509', '-req', '-days', '2', '-in', `${name}.csr`],
-      ...['-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial'],
-      ...['-extfile', `${name}.ext`, '-out', `${name}.pem`],
+      `x509 -req -days 2 -in ${name}.csr`,
+      '-CA ca.pem -CAkey ca.key -CAcreateserial',
+      `-extfile ${name}.ext -out ${name}.pem`,
+    );
+    const certFile = path(`${name}.pem`);
+    const keyFile = path(`${name}.key`);
+    return {
+      cert: readFileSync(certFile, 'utf8'),
+      key: readFileSync(keyFile, 'utf8'),
+      certFile,
+      keyFile,
+    };
+  }
+
+  function selfSign(name: string): TestCert {
+    writeFileSync(
+      path(`${name}.cnf`),
+      [
+        '[req]',
+        'distinguished_name = dn',
+        'prompt = no',
+        'x509_extensions = v3_leaf',
+        '[dn]',
+        `CN = ${name}`,
+        '[v3_leaf]',
+        'basicConstraints = critical,CA:FALSE',
+        'keyUsage = critical,digitalSignature',
+        'extendedKeyUsage = serverAuth',
+        'subjectAltName = DNS:localhost',
+      ].join('\n'),
+    );
+    openssl(
+      'req -x509 -nodes -days 2',
+      '-newkey ec -pkeyopt ec_paramgen_curve:prime256v1',
+      `-config ${name}.cnf -keyout ${name}.key -out ${name}.pem`,
     );
     const certFile = path(`${name}.pem`);
     const keyFile = path(`${name}.key`);
@@ -91,6 +135,8 @@ export function createTestCerts(): TestCerts {
     caFile,
     localhost: issue('localhost', 'DNS:localhost,IP:127.0.0.1,IP:::1'),
     otherHost: issue('other-host', 'DNS:replication-manager.test'),
+    selfSigned: selfSign('self-signed'),
+    otherSelfSigned: selfSign('other-self-signed'),
     cleanup: () => rmSync(dir, {recursive: true, force: true}),
   };
 }
