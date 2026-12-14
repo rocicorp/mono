@@ -2851,6 +2851,18 @@ test('Ping timeout', async () => {
   expect(z.connectionStatus).toBe(ConnectionStatus.Connected);
 });
 
+test('a pong with an id answers the ping', async () => {
+  // zero-cache echoes a ping's id in its pong. This client doesn't send one
+  // yet, but it must accept a pong that has one.
+  const z = zeroForTest();
+  await z.triggerConnected();
+
+  await vi.advanceTimersByTimeAsync(DEFAULT_PING_TIMEOUT_MS);
+  await z.triggerMessage(['pong', {id: 1}]);
+  await vi.advanceTimersByTimeAsync(DEFAULT_PING_TIMEOUT_MS);
+  expect(z.connectionStatus).toBe(ConnectionStatus.Connected);
+});
+
 test('Custom pingTimeoutMs', async () => {
   const customTimeout = 1000; // 1 second instead of default 5 seconds
   const z = zeroForTest({pingTimeoutMs: customTimeout});

@@ -312,7 +312,11 @@ export class Connection {
     try {
       const msgType = msg[0];
       if (msgType === 'ping') {
-        this.send(['pong', {}], 'ignore-backpressure');
+        const {id} = msg[1];
+        this.send(
+          ['pong', id === undefined ? {} : {id}],
+          'ignore-backpressure',
+        );
         return;
       }
 

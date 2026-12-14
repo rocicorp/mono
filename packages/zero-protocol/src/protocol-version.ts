@@ -70,6 +70,13 @@ import {assert} from '../../shared/src/asserts.ts';
 // -- version 57 adds `groupBy` to AST (alone, a SELECT DISTINCT of its columns;
 //    with an `aggregate`, that aggregate per group) and `distinct` to a
 //    `count` aggregate
+// -- (no bump) adds an optional `id` to ping and pong, which zero-cache
+//    echoes. Clients don't send it yet: matching pongs to pings needs every
+//    server a client can reach to echo it. With the next bump, make the `id`
+//    mandatory for clients at that version: they always send it and accept
+//    only the pong that echoes it. Every zero-cache that accepts protocol 57
+//    parses client messages in strip mode, and clients since 0.22 parse server
+//    messages in passthrough mode, so both sides ignore it.
 export const PROTOCOL_VERSION = 57;
 
 /**
