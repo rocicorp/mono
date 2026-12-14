@@ -1,6 +1,7 @@
 import type {IncomingMessage} from 'node:http';
 import {Server} from 'node:http';
 import type {Socket} from 'node:net';
+import {getSystemErrorName} from 'node:util';
 import type {LogContext} from '@rocicorp/logger';
 import {WebSocketServer, type ServerOptions, type WebSocket} from 'ws';
 import {assert} from '../../../shared/src/asserts.ts';
@@ -44,6 +45,63 @@ export type WebSocketHandoffHandler = (
   head: ArrayBuffer,
 ) => void;
 
+type SocketHandle = {
+  reading: boolean;
+  readStart(): number;
+  readStop(): number;
+};
+
+function socketHandle(socket: Socket): SocketHandle | null | undefined {
+  return (socket as Socket & {_handle?: SocketHandle | null | undefined})
+    ._handle;
+}
+
+/**
+ * When a socket is sent to another process, Node keeps the handle open in the
+ * sending process until the receiver acknowledges it. If the handle is still
+ * reading, anything the client sends in the meantime is read by the sending
+ * process and dropped. Stopping the read leaves those bytes in the kernel's
+ * socket buffer for the receiving process.
+ *
+ * This mirrors what `net.Socket.prototype.pause()` does to the handle so
+ * that {@link startReading} (or the socket itself) can start it again. Like
+ * `pause()`, it destroys the socket if the read can't be stopped. The socket is
+ * still handed off then, and the receiver sees it as closed during the handoff.
+ */
+function stopReading(socket: Socket) {
+  const handle = socketHandle(socket);
+  if (handle) {
+    handle.reading = false;
+    const err = handle.readStop();
+    if (err) {
+      socket.destroy(new Error(`read ${getSystemErrorName(err)}`));
+    }
+  }
+}
+
+/**
+ * Undoes {@link stopReading} for a socket that stays in this process, which is
+ * the case when the handoff fails or the sender is an in-process channel
+ * (`SINGLE_PROCESS` mode), in which case the socket is upgraded here or by the
+ * receiver.
+ * A socket received from another process has a fresh handle that is already
+ * reading. Returns false, having destroyed the socket, if it can't be read.
+ */
+function startReading(socket: Socket): boolean {
+  const handle = socketHandle(socket);
+  if (handle && !handle.reading) {
+    handle.reading = true;
+    // Like Node's own tryReadStart(): an errno means the socket can't be read
+    // (e.g. it closed in the meantime), so destroy it.
+    const err = handle.readStart();
+    if (err) {
+      socket.destroy(new Error(`read ${getSystemErrorName(err)}`));
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Installs websocket handoff logic from either an http.Server
  * receiving requests, or a parent Worker process
@@ -85,13 +143,23 @@ function createWebSocketHandoffHandler<P>(
 
       // "This event is guaranteed to be passed an instance of the <net.Socket> class"
       // https://nodejs.org/api/http.html#event-upgrade
-      sender.send(data, socket);
+      stopReading(socket);
+      try {
+        sender.send(data, socket);
+      } catch (e) {
+        startReading(socket);
+        throw e;
+      }
     }
 
     function onError(error: unknown) {
       // Returning an error on the HTTP handshake looks like a hanging connection
       // (at least from Chrome) and doesn't report any meaningful error in the browser.
       // Instead, finish the upgrade to a websocket and then close it with an error.
+      if (!startReading(socket)) {
+        lc.warn?.('websocket closed before it could be rejected', error);
+        return;
+      }
       wss.handleUpgrade(
         message as IncomingMessage,
         socket,
@@ -109,6 +177,10 @@ function createWebSocketHandoffHandler<P>(
     function accept(onConnection: (ws: WebSocket) => void, headers?: string[]) {
       if (headers?.length) {
         extraHeaders.set(message as IncomingMessage, headers);
+      }
+      if (!startReading(socket)) {
+        lc.warn?.('websocket closed before it could be accepted');
+        return;
       }
       wss.handleUpgrade(
         message as IncomingMessage,
@@ -170,12 +242,18 @@ export function installWebSocketReceiver<P>(
     // > Any 'message' handlers in the subprocess should verify that socket
     // > exists, as the connection may have been closed during the time it
     // > takes to send the connection to the child.
-    if (!socket) {
+    // In SINGLE_PROCESS mode such a socket arrives destroyed, not undefined.
+    if (!socket || (socket as Socket).destroyed) {
       lc.warn?.('websocket closed during handoff');
       onAbort?.(payload);
       return;
     }
     try {
+      if (!startReading(socket as Socket)) {
+        lc.warn?.('websocket closed during handoff');
+        onAbort?.(payload);
+        return;
+      }
       server.handleUpgrade(
         message as IncomingMessage,
         socket as Socket,
