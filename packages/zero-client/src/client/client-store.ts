@@ -1,8 +1,10 @@
+import type {Row} from '../../../zero-protocol/src/data.ts';
 import type {MutationResult} from '../../../zero-protocol/src/mutation.ts';
 import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts';
 import type {QueriesPatchOp} from '../../../zero-protocol/src/queries-patch.ts';
 import type {RowPatchOp} from '../../../zero-protocol/src/row-patch.ts';
 import type {NullableVersion} from '../../../zero-protocol/src/version.ts';
+import type {IVMSourceBranch} from './ivm-branch.ts';
 
 /**
  * A query that became got (the server has sent its complete result) or stopped
@@ -138,4 +140,93 @@ export interface ClientStore {
     clientID: string,
     listener: (changes: Iterable<MutationResultChange>) => void,
   ): () => void;
+}
+
+/**
+ * One row as a {@link MutationTransaction} has it: the row that is there, if
+ * any, with what the transaction wrote so far.
+ */
+export interface TransactionRow {
+  /** The row, or `undefined` when there is none. */
+  get(): Promise<Row | undefined>;
+
+  /**
+   * Makes `row` the row, whether or not there was one. `row` has every column
+   * of the row and identifies the same row as this does.
+   */
+  set(row: Row): Promise<void>;
+
+  /** Removes the row. Does nothing when there is none. */
+  delete(): Promise<void>;
+}
+
+/** A row of a table of the client schema. */
+export interface TableRow extends TransactionRow {
+  /** Whether there is a row. */
+  has(): Promise<boolean>;
+}
+
+/** A row of a synced aggregate table. */
+export interface AggregateRow extends TransactionRow {
+  /**
+   * Whether `other`, of the same transaction, is this same row of the same
+   * table. The store decides: two rows can be the same one although the
+   * values they were asked for with differ.
+   */
+  is(other: AggregateRow): boolean;
+}
+
+/**
+ * The transaction one run of a mutation makes its reads and writes in. The
+ * code that runs mutators uses this interface and does not know how the store
+ * keeps rows.
+ *
+ * What the mutation writes is the store's once the run completes, and is
+ * dropped when the run throws.
+ */
+export interface MutationTransaction {
+  /** The client the mutation is of. */
+  readonly clientID: string;
+
+  /** The ID of the mutation among those of its client. */
+  readonly mutationID: number;
+
+  /**
+   * `optimistic` for the run that the call of the mutator starts, `rebase`
+   * for a run that applies the mutation again on a newer server snapshot.
+   */
+  readonly reason: 'optimistic' | 'rebase';
+
+  /** The auth token the transaction was started with, if any. */
+  readonly token: string | undefined;
+
+  /**
+   * The IVM sources as of this transaction. A mutation reads rows from them
+   * and pushes to them every row change it makes, beside writing it with
+   * {@link row} or {@link aggregateRow}.
+   *
+   * Throws when the store gave the transaction none.
+   */
+  readonly ivmBranch: IVMSourceBranch;
+
+  /**
+   * The row of the table `tableName` of the client schema that has the
+   * primary key of `id`. `id` has at least the primary key columns.
+   *
+   * Throws when a primary key value is not a string, a number or a boolean.
+   */
+  row(tableName: string, id: Row): TableRow;
+
+  /**
+   * The row of the synced aggregate table `tableName` that `key` identifies.
+   * `key` has the columns that identify a row of that table and none of the
+   * columns that carry the aggregate's value.
+   *
+   * Throws when the value of a key column is not a string, a number or a
+   * boolean.
+   */
+  aggregateRow(tableName: string, key: Row): AggregateRow;
+
+  /** Whether the server has sent the complete result of the query. */
+  isQueryGot(queryID: string): Promise<boolean>;
 }

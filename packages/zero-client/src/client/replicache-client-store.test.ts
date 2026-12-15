@@ -1,15 +1,21 @@
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
 import {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
-import type {WriteTransaction} from '../../../replicache/src/transactions.ts';
+import {
+  zeroData,
+  type WriteTransaction,
+} from '../../../replicache/src/transactions.ts';
 import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
+import {groupKey} from '../../../zql/src/ivm/group-by.ts';
 import type {
   GotQueryChange,
   MutationResultChange,
+  MutationTransaction,
   SnapshotUpdate,
 } from './client-store.ts';
+import {IVMSourceBranch} from './ivm-branch.ts';
 import {
   aggregateRowKey,
   toDesiredQueriesKey,
@@ -19,7 +25,9 @@ import {
 } from './keys.ts';
 import {
   ReplicacheClientStore,
+  ReplicacheMutationTransaction,
   snapshotUpdateToPoke,
+  toReplicacheMutator,
 } from './replicache-client-store.ts';
 
 const schema = createSchema({
@@ -91,6 +99,10 @@ const desiredKey = (clientID: string, hash: string) =>
 const resultKey = (clientID: string, id: number) =>
   toMutationResponseKey({clientID, id});
 const rowKey = toPrimaryKeyString('issue', ['id'], {id: 'i1'});
+// The keys of today for a compound key: these must not change.
+const COMPOUND_KEY = 'e/issueLabel/139976146940794883839417541154829961763';
+const COMPOUND_AGGREGATE_KEY =
+  'a/q2:labels/180794214858165989435894838441342021471';
 
 describe('watchGotQueries', () => {
   test('the first call has the queries that are got already', async () => {
@@ -889,5 +901,413 @@ describe('applySnapshotUpdate', () => {
       ],
     });
     expect(await entries()).toEqual([['e/issue/i2', {id: 'i2', title: 'c'}]]);
+  });
+});
+
+describe('ReplicacheMutationTransaction', () => {
+  /**
+   * A Replicache write transaction over a map, that logs every call made to
+   * it. `fields` are the other properties it has.
+   */
+  function fakeRepTx(fields: object = {}) {
+    const map = new Map<string, ReadonlyJSONValue>();
+    const calls: unknown[][] = [];
+    const repTx = {
+      ...fields,
+      has: (key: string) => {
+        calls.push(['has', key]);
+        return Promise.resolve(map.has(key));
+      },
+      get: (key: string) => {
+        calls.push(['get', key]);
+        return Promise.resolve(map.get(key));
+      },
+      set: (key: string, value: ReadonlyJSONValue) => {
+        calls.push(['set', key, value]);
+        map.set(key, value);
+        return Promise.resolve();
+      },
+      del: (key: string) => {
+        calls.push(['del', key]);
+        return Promise.resolve(map.delete(key));
+      },
+    } as unknown as WriteTransaction;
+    return {
+      map,
+      calls,
+      repTx,
+      tx: new ReplicacheMutationTransaction(repTx, schema),
+    };
+  }
+
+  test('a row with a single primary key column is at e/<table>/<value>', async () => {
+    const {map, calls, tx} = fakeRepTx();
+    // Making the row reads nothing.
+    const row = tx.row('issue', {id: 'i1', title: 'not part of the key'});
+    expect(calls).toEqual([]);
+
+    expect(await row.has()).toBe(false);
+    expect(await row.get()).toBe(undefined);
+    const value = {id: 'i1', title: 'a'};
+    expect(await row.set(value)).toBe(undefined);
+    expect(map.get('e/issue/i1')).toBe(value);
+    expect(await row.has()).toBe(true);
+    expect(await row.get()).toBe(value);
+    expect(await row.delete()).toBe(undefined);
+    expect(await row.has()).toBe(false);
+    // Deleting a row that is not there does nothing.
+    expect(await row.delete()).toBe(undefined);
+
+    expect(calls).toEqual([
+      ['has', 'e/issue/i1'],
+      ['get', 'e/issue/i1'],
+      ['set', 'e/issue/i1', value],
+      ['has', 'e/issue/i1'],
+      ['get', 'e/issue/i1'],
+      ['del', 'e/issue/i1'],
+      ['has', 'e/issue/i1'],
+      ['del', 'e/issue/i1'],
+    ]);
+    expect([...map]).toEqual([]);
+  });
+
+  test('a number or boolean primary key value is in the key as a string', async () => {
+    const {calls, tx} = fakeRepTx();
+    await tx.row('issue', {id: 1}).has();
+    await tx.row('issue', {id: true}).has();
+    expect(calls).toEqual([
+      ['has', 'e/issue/1'],
+      ['has', 'e/issue/true'],
+    ]);
+  });
+
+  test('a row with a compound primary key is at the hash of its values in the order of the schema', async () => {
+    const {map, calls, tx} = fakeRepTx();
+    const key = toPrimaryKeyString('issueLabel', ['issueID', 'labelID'], {
+      issueID: 'i1',
+      labelID: 'l1',
+    });
+    expect(key).toBe(COMPOUND_KEY);
+    // Not the order of the columns of the row.
+    const value = {labelID: 'l1', issueID: 'i1'};
+    const row = tx.row('issueLabel', value);
+    await row.set(value);
+    expect(await row.has()).toBe(true);
+    expect(await row.get()).toBe(value);
+    await row.delete();
+    expect(calls).toEqual([
+      ['set', key, value],
+      ['has', key],
+      ['get', key],
+      ['del', key],
+    ]);
+    expect([...map]).toEqual([]);
+
+    // The other way around is another row.
+    await tx.row('issueLabel', {issueID: 'l1', labelID: 'i1'}).has();
+    expect(calls.at(-1)).not.toEqual(['has', key]);
+  });
+
+  test('a primary key value that cannot be in a key throws when the row is asked for', () => {
+    const {calls, tx} = fakeRepTx();
+    expect(() => tx.row('issue', {title: 'no id'})).toThrow(
+      'Expected string, number or boolean. Got undefined',
+    );
+    expect(() => tx.row('issue', {id: null})).toThrow(
+      'Expected string, number or boolean. Got null',
+    );
+    expect(() => tx.row('issueLabel', {issueID: 'i1'})).toThrow(
+      'Expected string, number or boolean. Got undefined',
+    );
+    // No such table in the schema.
+    expect(() => tx.row('notATable', {id: 'i1'})).toThrow('primaryKey');
+    expect(calls).toEqual([]);
+  });
+
+  test('the row of a top-level aggregate is at a/<table without aggregate:>/<_0_key>', async () => {
+    const {map, calls, tx} = fakeRepTx();
+    const row = tx.aggregateRow('aggregate:q1', {['_0_key']: 0});
+    expect(calls).toEqual([]);
+    expect(await row.get()).toBe(undefined);
+    const value = {['_0_key']: 0, ['_0_value']: 3};
+    await row.set(value);
+    expect(await row.get()).toBe(value);
+    expect([...map]).toEqual([['a/q1/0', value]]);
+    await row.delete();
+    expect(calls).toEqual([
+      ['get', 'a/q1/0'],
+      ['set', 'a/q1/0', value],
+      ['get', 'a/q1/0'],
+      ['del', 'a/q1/0'],
+    ]);
+    expect([...map]).toEqual([]);
+  });
+
+  test('the row of a group is at its _0_key, whatever other columns the key has', async () => {
+    const {calls, tx} = fakeRepTx();
+    const group = groupKey(['i1']);
+    const key = `a/q3:#group/${group}`;
+    expect(aggregateRowKey('aggregate:q3:#group', {['_0_key']: group})).toBe(
+      key,
+    );
+    const value = {issueID: 'i1', ['_0_key']: group, ['_0_value']: 1};
+    await tx
+      .aggregateRow('aggregate:q3:#group', {['_0_key']: group})
+      .set(value);
+    await tx.aggregateRow('aggregate:q3:#group', value).get();
+    expect(calls).toEqual([
+      ['set', key, value],
+      ['get', key],
+    ]);
+  });
+
+  test('the row of a relationship aggregate is at its correlation columns', async () => {
+    const {calls, tx} = fakeRepTx();
+    // One column: its value.
+    const value = {issueID: 'i1', ['_0_value']: 2};
+    await tx.aggregateRow('aggregate:q2:labels', {issueID: 'i1'}).set(value);
+    // Several: the hash of their values, in the order of the sorted names.
+    const compound = aggregateRowKey('aggregate:q2:labels', {
+      a: 'x',
+      b: 1,
+    });
+    expect(compound).toBe(COMPOUND_AGGREGATE_KEY);
+    await tx.aggregateRow('aggregate:q2:labels', {b: 1, a: 'x'}).get();
+    expect(calls).toEqual([
+      ['set', 'a/q2:labels/i1', value],
+      ['get', compound],
+    ]);
+  });
+
+  test('an aggregate key value that cannot be in a key throws when the row is asked for', () => {
+    const {calls, tx} = fakeRepTx();
+    expect(() => tx.aggregateRow('aggregate:q1', {})).toThrow(
+      'Expected string, number or boolean. Got undefined',
+    );
+    expect(() =>
+      tx.aggregateRow('aggregate:q2:labels', {issueID: null}),
+    ).toThrow('Expected string, number or boolean. Got null');
+    expect(calls).toEqual([]);
+  });
+
+  test('two aggregate rows are the same row when they are at the same key', () => {
+    const {calls, tx} = fakeRepTx();
+    const row = tx.aggregateRow('aggregate:q2:labels', {issueID: 'i1'});
+    expect(row.is(row)).toBe(true);
+    expect(
+      row.is(tx.aggregateRow('aggregate:q2:labels', {issueID: 'i1'})),
+    ).toBe(true);
+    expect(
+      row.is(tx.aggregateRow('aggregate:q2:labels', {issueID: 'i2'})),
+    ).toBe(false);
+    expect(
+      row.is(tx.aggregateRow('aggregate:q4:labels', {issueID: 'i1'})),
+    ).toBe(false);
+    // A single key column is in the key as a string, so 1 and '1' are the
+    // same row. Several are not.
+    expect(
+      tx
+        .aggregateRow('aggregate:q2:labels', {issueID: 1})
+        .is(tx.aggregateRow('aggregate:q2:labels', {issueID: '1'})),
+    ).toBe(true);
+    expect(
+      tx
+        .aggregateRow('aggregate:q2:labels', {a: 1, b: 'x'})
+        .is(tx.aggregateRow('aggregate:q2:labels', {a: '1', b: 'x'})),
+    ).toBe(false);
+    // A row of another store is not the same row.
+    expect(
+      row.is({
+        get: () => Promise.resolve(undefined),
+        set: () => Promise.resolve(),
+        delete: () => Promise.resolve(),
+        is: () => true,
+      }),
+    ).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  test('a query is got when its g/ key is there', async () => {
+    const {map, calls, tx} = fakeRepTx();
+    expect(await tx.isQueryGot('h1')).toBe(false);
+    map.set('g/h1', null);
+    expect(await tx.isQueryGot('h1')).toBe(true);
+    expect(await tx.isQueryGot('h2')).toBe(false);
+    expect(calls).toEqual([
+      ['has', 'g/h1'],
+      ['has', 'g/h1'],
+      ['has', 'g/h2'],
+    ]);
+  });
+
+  test('the client ID, the mutation ID and the reason', () => {
+    const txWithReason = (reason: string) =>
+      fakeRepTx({clientID: 'c1', mutationID: 7, reason}).tx;
+    const tx = txWithReason('initial');
+    expect(tx.clientID).toBe('c1');
+    expect(tx.mutationID).toBe(7);
+    expect(tx.reason).toBe('optimistic');
+    expect(txWithReason('rebase').reason).toBe('rebase');
+    // Everything that is not the first run is a rebase.
+    expect(txWithReason('authoritative').reason).toBe('rebase');
+  });
+
+  test('the IVM branch and the token are those of the transaction data', () => {
+    const branch = new IVMSourceBranch(schema.tables);
+    const {calls, tx} = fakeRepTx({
+      [zeroData]: {ivmSources: branch, token: 'the token', context: {}},
+    });
+    expect(tx.ivmBranch).toBe(branch);
+    expect(tx.token).toBe('the token');
+    expect(calls).toEqual([]);
+
+    const {tx: noToken} = fakeRepTx({
+      [zeroData]: {ivmSources: branch, token: undefined},
+    });
+    expect(noToken.ivmBranch).toBe(branch);
+    expect(noToken.token).toBe(undefined);
+  });
+
+  test('transaction data without IVM sources has no branch and does not throw', () => {
+    const {tx} = fakeRepTx({[zeroData]: {}});
+    expect(tx.ivmBranch).toBe(undefined);
+    expect(tx.token).toBe(undefined);
+  });
+
+  test('without transaction data the branch throws, and only when it is asked for', async () => {
+    const {calls, tx} = fakeRepTx({
+      clientID: 'c1',
+      mutationID: 1,
+      reason: 'initial',
+    });
+    expect(() => tx.ivmBranch).toThrow(
+      'zero was not set on replicache internal options!',
+    );
+    expect(tx.token).toBe(undefined);
+    // The rest works.
+    expect(tx.clientID).toBe('c1');
+    expect(tx.reason).toBe('optimistic');
+    await tx.row('issue', {id: 'i1'}).set({id: 'i1'});
+    expect(await tx.isQueryGot('h1')).toBe(false);
+    expect(calls).toEqual([
+      ['set', 'e/issue/i1', {id: 'i1'}],
+      ['has', 'g/h1'],
+    ]);
+  });
+});
+
+describe('toReplicacheMutator', () => {
+  test('calls the mutator with the transaction over the Replicache transaction, and the args', async () => {
+    const sets: unknown[][] = [];
+    const repTx = {
+      clientID: 'c1',
+      set: (key: string, value: ReadonlyJSONValue) => {
+        sets.push([key, value]);
+        return Promise.resolve();
+      },
+    } as unknown as WriteTransaction;
+    const result = Promise.resolve('result');
+    const seen: unknown[] = [];
+    const mutator = toReplicacheMutator(
+      schema,
+      (tx: MutationTransaction, args: string) => {
+        seen.push(tx.clientID, args);
+        void tx.row('issueLabel', {issueID: 'i1', labelID: 'l1'}).set({});
+        return result;
+      },
+    );
+    // What the mutator returns is returned as it is.
+    expect(mutator(repTx, 'args')).toBe(result);
+    expect(seen).toEqual(['c1', 'args']);
+    expect(sets).toEqual([[COMPOUND_KEY, {}]]);
+    await result;
+  });
+
+  test('what the mutator throws is thrown, synchronously', () => {
+    const error = new Error('thrown by the mutator');
+    const mutator = toReplicacheMutator(schema, () => {
+      throw error;
+    });
+    let thrown;
+    try {
+      void mutator({} as unknown as WriteTransaction, undefined);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBe(error);
+  });
+
+  test('over Replicache: the first run of a mutator, with no transaction data', async () => {
+    const seen: unknown[] = [];
+    const rep = new ReplicacheImpl(
+      {
+        name: `replicache-client-store-test-${++repCount}-${Math.random()}`,
+        kvStore: 'mem',
+        mutators: {
+          m: toReplicacheMutator(
+            schema,
+            async (tx: MutationTransaction, title: string) => {
+              seen.push(tx.clientID, tx.mutationID, tx.reason, tx.token);
+              try {
+                seen.push(tx.ivmBranch);
+              } catch (e) {
+                seen.push(String(e));
+              }
+              const issue = tx.row('issue', {id: 'i1'});
+              seen.push(await issue.has(), await issue.get());
+              await issue.set({id: 'i1', title});
+              seen.push(await issue.has(), await issue.get());
+
+              const label = tx.row('issueLabel', {
+                issueID: 'i1',
+                labelID: 'l1',
+              });
+              await label.set({issueID: 'i1', labelID: 'l1'});
+              const gone = tx.row('issue', {id: 'i2'});
+              await gone.set({id: 'i2', title: 'gone'});
+              await gone.delete();
+              seen.push(await gone.has());
+
+              const count = tx.aggregateRow('aggregate:q2:labels', {
+                issueID: 'i1',
+              });
+              seen.push(await count.get());
+              await count.set({issueID: 'i1', ['_0_value']: 1});
+              seen.push(await tx.isQueryGot('h1'));
+            },
+          ),
+        },
+      },
+      {
+        enableMutationRecovery: false,
+        enableScheduledRefresh: false,
+        enableScheduledPersist: false,
+        enablePullAndPushInOpen: false,
+      },
+    );
+    try {
+      await rep.mutate.m('a');
+      expect(seen).toEqual([
+        rep.clientID,
+        1,
+        'optimistic',
+        undefined,
+        'Error: zero was not set on replicache internal options!',
+        false,
+        undefined,
+        true,
+        {id: 'i1', title: 'a'},
+        false,
+        undefined,
+        false,
+      ]);
+      expect(await rep.query(tx => tx.scan().entries().toArray())).toEqual([
+        ['a/q2:labels/i1', {issueID: 'i1', ['_0_value']: 1}],
+        ['e/issue/i1', {id: 'i1', title: 'a'}],
+        [COMPOUND_KEY, {issueID: 'i1', labelID: 'l1'}],
+      ]);
+    } finally {
+      await rep.close();
+    }
   });
 });

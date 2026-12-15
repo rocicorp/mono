@@ -1,11 +1,15 @@
 import type {PokeInternal} from '../../../replicache/src/impl.ts';
 import type {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
-import type {ReadTransaction} from '../../../replicache/src/transactions.ts';
+import type {
+  ReadTransaction,
+  WriteTransaction,
+} from '../../../replicache/src/transactions.ts';
 import type {NameMapper} from '../../../zero-schema/src/name-mapper.ts';
 import type {Schema} from '../../../zero-types/src/schema.ts';
-import type {ClientStore} from './client-store.ts';
+import type {ClientStore, MutationTransaction} from './client-store.ts';
 import {
   ReplicacheClientStore,
+  ReplicacheMutationTransaction,
   snapshotUpdateToPoke,
 } from './replicache-client-store.ts';
 import {mergePokes} from './zero-poke-handler.ts';
@@ -30,7 +34,7 @@ export function testClientStore(
         if (!getTransaction) {
           throw new Error('unexpected read of the client store');
         }
-        return body(getTransaction());
+        return await body(getTransaction());
       },
       poke: () => {
         throw new Error('unexpected update of the client store');
@@ -75,4 +79,19 @@ export function mergePokesToReplicachePoke(
 ): PokeInternal | undefined {
   const update = mergePokes(pokeBuffer, serverToClient);
   return update && snapshotUpdateToPoke(update, schema);
+}
+
+/**
+ * The `MutationTransaction` for tests that run the code of a mutation over a
+ * real or fake Replicache write transaction and look at the keys it reads and
+ * writes: the real `ReplicacheMutationTransaction` over `tx`, as a mutator
+ * registered with Replicache gets it.
+ *
+ * @param schema The client schema of the rows the mutation reads and writes.
+ */
+export function testMutationTransaction(
+  tx: WriteTransaction,
+  schema: Schema,
+): MutationTransaction {
+  return new ReplicacheMutationTransaction(tx, schema);
 }

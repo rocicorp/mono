@@ -71,7 +71,6 @@ import {type Connection, ConnectionImpl} from './connection.ts';
 import {ZeroContext} from './context.ts';
 import {
   type BatchMutator,
-  type WithCRUD,
   addTableCRUDProperties,
   makeCRUDMutateBatch,
 } from './crud.ts';
@@ -84,7 +83,10 @@ import {IVMSourceBranch} from './ivm-branch.ts';
 import {type LogOptions, createLogOptions} from './log-options.ts';
 import type {MakeMutatePropertyType} from './make-mutate-property.ts';
 import {addCustomMutatorsProperties} from './make-mutate-property.ts';
-import {makeReplicacheMutators} from './make-replicache-mutators.ts';
+import {
+  makeReplicacheMutators,
+  type WithCRUD,
+} from './make-replicache-mutators.ts';
 import {MutationTracker} from './mutation-tracker.ts';
 import {MutatorProxy} from './mutator-proxy.ts';
 import type {UpdateNeededReason, ZeroOptions} from './options.ts';

@@ -27,9 +27,8 @@ import {
   makeSourceChangeRemove,
 } from '../../../zql/src/ivm/source.ts';
 import {consume} from '../../../zql/src/ivm/stream.ts';
+import type {AggregateRow, MutationTransaction} from './client-store.ts';
 import type {IVMSourceBranch, OptimisticAggregate} from './ivm-branch.ts';
-import {aggregateRowKey, toPrimaryKeyString} from './keys.ts';
-import type {WriteTransaction} from './replicache-types.ts';
 export type {TableMutator} from '../../../zql/src/mutate/crud.ts';
 
 function numberOr0(v: unknown): number {
@@ -125,17 +124,17 @@ function nextAggregateRow(
 }
 
 /**
- * The Replicache key of the aggregate row a child row contributes to, or
- * `undefined` when a correlation value is null: such a child has no parent, so
- * it is in no aggregate. A grouped query's row is its group's, whose values
- * can be null.
+ * The aggregate row a child row contributes to, or `undefined` when a
+ * correlation value is null: such a child has no parent, so it is in no
+ * aggregate. A grouped query's row is its group's, whose values can be null.
  */
-function aggregateKeyFor(
+function aggregateRowFor(
+  tx: MutationTransaction,
   agg: OptimisticAggregate,
   child: Row,
-): string | undefined {
+): AggregateRow | undefined {
   if (agg.grouped) {
-    return aggregateRowKey(agg.aggTableName, {
+    return tx.aggregateRow(agg.aggTableName, {
       [AGGREGATE_KEY_COLUMN]: groupKey(groupValues(child, agg.childField)),
     });
   }
@@ -147,11 +146,11 @@ function aggregateKeyFor(
     }
     assignProperty(keyRow, agg.keyField[i], value);
   }
-  return aggregateRowKey(agg.aggTableName, keyRow);
+  return tx.aggregateRow(agg.aggTableName, keyRow);
 }
 
 /**
- * Writes the aggregate row at `aggKey` as moved by one child change, if that
+ * Writes the aggregate row `aggRow` as moved by one child change, if that
  * row is on the client (its parent is in some query's result). The row is
  * also pushed to the transaction's branch, so a query the mutator runs after
  * the change reads the new value.
@@ -160,41 +159,40 @@ function aggregateKeyFor(
  * the client adds it, and the last row leaving one removes it.
  */
 async function applyAggregateDelta(
-  tx: WriteTransaction,
   ivmBranch: IVMSourceBranch,
   agg: OptimisticAggregate,
-  aggKey: string,
+  aggRow: AggregateRow,
   oldRow: Row | undefined,
   newRow: Row | undefined,
 ): Promise<void> {
   // The branch holds the row when a view of its query reads it.
   const source = ivmBranch.getSource(agg.aggTableName);
-  const cur = await tx.get(aggKey);
+  const cur = await aggRow.get();
   if (cur === undefined) {
     const added = agg.grouped ? newGroupRow(agg, oldRow, newRow) : undefined;
     if (added !== undefined) {
-      await tx.set(aggKey, added);
+      await aggRow.set(added);
       if (source) {
         consume(source.push(makeSourceChangeAdd(added)));
       }
     }
     return;
   }
-  const updated = nextAggregateRow(agg, cur as Row, oldRow, newRow);
+  const updated = nextAggregateRow(agg, cur, oldRow, newRow);
   if (updated === undefined) {
     return;
   }
-  const inBranch = source?.data.has(cur as Row) ?? false;
+  const inBranch = source?.data.has(cur) ?? false;
   if (agg.grouped && groupRowCount(agg, updated) === 0) {
-    await tx.del(aggKey);
+    await aggRow.delete();
     if (inBranch) {
-      consume(must(source).push(makeSourceChangeRemove(cur as Row)));
+      consume(must(source).push(makeSourceChangeRemove(cur)));
     }
     return;
   }
-  await tx.set(aggKey, updated);
+  await aggRow.set(updated);
   if (inBranch) {
-    consume(must(source).push(makeSourceChangeEdit(updated, cur as Row)));
+    consume(must(source).push(makeSourceChangeEdit(updated, cur)));
   }
 }
 
@@ -243,16 +241,16 @@ function newGroupRow(
 /**
  * Optimistically adjust any synced aggregates whose child rows live in `table`
  * when a child row is locally inserted/deleted/updated. The adjusted value is
- * written to Replicache (the aggregate's synthetic row, keyed by the child's
- * correlation field) inside the mutator's transaction — so the view updates
- * immediately, and Replicache's rebase reconciles it against the server's
+ * written to the store (the aggregate's synthetic row, identified by the
+ * child's correlation field) inside the mutator's transaction — so the view
+ * updates immediately, and the rebase reconciles it against the server's
  * authoritative value when it pokes back (the pending mutation's delta is
  * replayed while pending and absorbed into the base once confirmed — no
  * double-count). An aggregate row that is not on the client is left alone,
  * except that a grouped query's row is added by the first row of its group.
  */
 async function applyOptimisticAggregateDeltas(
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   ivmBranch: IVMSourceBranch | undefined,
   table: string,
   oldRow: Row | undefined,
@@ -262,35 +260,19 @@ async function applyOptimisticAggregateDeltas(
     return;
   }
   for (const agg of ivmBranch.getOptimisticAggregates(table)) {
-    const oldKey = oldRow && aggregateKeyFor(agg, oldRow);
-    const newKey = newRow && aggregateKeyFor(agg, newRow);
-    if (oldKey === newKey) {
-      if (oldKey !== undefined) {
-        await applyAggregateDelta(tx, ivmBranch, agg, oldKey, oldRow, newRow);
-      }
+    const oldAgg = oldRow && aggregateRowFor(tx, agg, oldRow);
+    const newAgg = newRow && aggregateRowFor(tx, agg, newRow);
+    if (oldAgg !== undefined && newAgg !== undefined && oldAgg.is(newAgg)) {
+      await applyAggregateDelta(ivmBranch, agg, oldAgg, oldRow, newRow);
     } else {
       // The child leaves one parent's aggregate and joins another's (either
       // side may be none: an insert, a delete, or a correlation value that
       // was or becomes null).
-      if (oldKey !== undefined) {
-        await applyAggregateDelta(
-          tx,
-          ivmBranch,
-          agg,
-          oldKey,
-          oldRow,
-          undefined,
-        );
+      if (oldAgg !== undefined) {
+        await applyAggregateDelta(ivmBranch, agg, oldAgg, oldRow, undefined);
       }
-      if (newKey !== undefined) {
-        await applyAggregateDelta(
-          tx,
-          ivmBranch,
-          agg,
-          newKey,
-          undefined,
-          newRow,
-        );
+      if (newAgg !== undefined) {
+        await applyAggregateDelta(ivmBranch, agg, newAgg, undefined, newRow);
       }
     }
   }
@@ -310,22 +292,18 @@ function defaultOptionalFieldsToNull(
 }
 
 export async function insert(
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   arg: InsertOp,
   schema: Schema,
   ivmBranch: IVMSourceBranch | undefined,
 ): Promise<void> {
-  const key = toPrimaryKeyString(
-    arg.tableName,
-    schema.tables[arg.tableName].primaryKey,
-    arg.value,
-  );
-  if (!(await tx.has(key))) {
+  const row = tx.row(arg.tableName, arg.value);
+  if (!(await row.has())) {
     const val = defaultOptionalFieldsToNull(
       schema.tables[arg.tableName],
       arg.value,
     );
-    await tx.set(key, val);
+    await row.set(val);
     if (ivmBranch) {
       consume(
         must(ivmBranch.getSource(arg.tableName)).push(makeSourceChangeAdd(val)),
@@ -342,35 +320,26 @@ export async function insert(
 }
 
 export async function upsert(
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   arg: InsertOp | UpsertOp,
   schema: Schema,
   ivmBranch: IVMSourceBranch | undefined,
 ): Promise<void> {
-  const key = toPrimaryKeyString(
-    arg.tableName,
-    schema.tables[arg.tableName].primaryKey,
-    arg.value,
-  );
-  if (await tx.has(key)) {
-    await update(tx, {...arg, op: 'update'}, schema, ivmBranch);
+  const row = tx.row(arg.tableName, arg.value);
+  if (await row.has()) {
+    await update(tx, {...arg, op: 'update'}, ivmBranch);
   } else {
     await insert(tx, {...arg, op: 'insert'}, schema, ivmBranch);
   }
 }
 
 export async function update(
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   arg: UpdateOp,
-  schema: Schema,
   ivmBranch: IVMSourceBranch | undefined,
 ): Promise<void> {
-  const key = toPrimaryKeyString(
-    arg.tableName,
-    schema.tables[arg.tableName].primaryKey,
-    arg.value,
-  );
-  const prev = await tx.get(key);
+  const row = tx.row(arg.tableName, arg.value);
+  const prev = await row.get();
   if (prev === undefined) {
     return;
   }
@@ -381,11 +350,11 @@ export async function update(
       next[k] = update[k];
     }
   }
-  await tx.set(key, next);
+  await row.set(next);
   if (ivmBranch) {
     consume(
       must(ivmBranch.getSource(arg.tableName)).push(
-        makeSourceChangeEdit(next, prev as Row),
+        makeSourceChangeEdit(next, prev),
       ),
     );
   }
@@ -393,31 +362,26 @@ export async function update(
     tx,
     ivmBranch,
     arg.tableName,
-    prev as Row,
-    next as Row,
+    prev,
+    next,
   );
 }
 
 async function deleteImpl(
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   arg: DeleteOp,
-  schema: Schema,
   ivmBranch: IVMSourceBranch | undefined,
 ): Promise<void> {
-  const key = toPrimaryKeyString(
-    arg.tableName,
-    schema.tables[arg.tableName].primaryKey,
-    arg.value,
-  );
-  const prev = await tx.get(key);
+  const row = tx.row(arg.tableName, arg.value);
+  const prev = await row.get();
   if (prev === undefined) {
     return;
   }
-  await tx.del(key);
+  await row.delete();
   if (ivmBranch) {
     consume(
       must(ivmBranch.getSource(arg.tableName)).push(
-        makeSourceChangeRemove(prev as Row),
+        makeSourceChangeRemove(prev),
       ),
     );
   }
@@ -425,7 +389,7 @@ async function deleteImpl(
     tx,
     ivmBranch,
     arg.tableName,
-    prev as Row,
+    prev,
     undefined,
   );
 }

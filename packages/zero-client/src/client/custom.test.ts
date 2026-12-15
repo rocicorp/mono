@@ -20,6 +20,7 @@ import {createBuilder} from '../../../zql/src/query/create-builder.ts';
 import type {Row} from '../../../zql/src/query/query.ts';
 import {legacySchema} from '../../../zql/src/query/test/test-schemas.ts';
 import {ClientErrorKind} from './client-error-kind.ts';
+import {testMutationTransaction} from './client-store-test-utils.ts';
 import {ConnectionStatus} from './connection-status.ts';
 import {
   TransactionImpl,
@@ -646,14 +647,17 @@ describe('rebasing custom mutators', () => {
   test('mutations write to the rebase branch', async () => {
     const tx1 = new TransactionImpl(
       createSilentLogContext(),
-      {
-        reason: 'rebase',
-        has: () => false,
-        set: () => {},
-        [zeroData]: {
-          ivmSources: branch,
-        },
-      } as unknown as WriteTransaction,
+      testMutationTransaction(
+        {
+          reason: 'rebase',
+          has: () => false,
+          set: () => {},
+          [zeroData]: {
+            ivmSources: branch,
+          },
+        } as unknown as WriteTransaction,
+        legacySchema,
+      ),
       legacySchema,
     ) as unknown as Transaction<Schema>;
 

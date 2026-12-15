@@ -1,7 +1,10 @@
 import type {LogContext} from '@rocicorp/logger';
 import type {MutatorDefs} from '../../../replicache/src/types.ts';
 import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
-import {CRUD_MUTATION_NAME} from '../../../zero-protocol/src/mutation.ts';
+import {
+  CRUD_MUTATION_NAME,
+  type CRUDMutationArg,
+} from '../../../zero-protocol/src/mutation.ts';
 import type {Schema} from '../../../zero-types/src/schema.ts';
 import {customMutatorKey} from '../../../zql/src/mutate/custom.ts';
 import {
@@ -10,14 +13,29 @@ import {
 } from '../../../zql/src/mutate/mutator-registry.ts';
 import {isMutator, type Mutator} from '../../../zql/src/mutate/mutator.ts';
 import {ClientErrorKind} from './client-error-kind.ts';
-import {makeCRUDMutator, type CRUDMutator} from './crud.ts';
+import type {MutationTransaction} from './client-store.ts';
+import {makeCRUDMutator} from './crud.ts';
 import type {CustomMutatorDefs, CustomMutatorImpl} from './custom.ts';
-import {
-  makeReplicacheMutator as makeReplicacheMutatorLegacy,
-  TransactionImpl,
-} from './custom.ts';
+import {makeCustomMutator, TransactionImpl} from './custom.ts';
 import {ClientError} from './error.ts';
+import {toReplicacheMutator} from './replicache-client-store.ts';
 import type {WriteTransaction} from './replicache-types.ts';
+
+/**
+ * The CRUD mutator as it is registered with Replicache.
+ */
+type ReplicacheCRUDMutator = (
+  tx: WriteTransaction,
+  crudArg: CRUDMutationArg,
+) => Promise<void>;
+
+export type WithCRUD<MD extends MutatorDefs> = MD & {
+  [CRUD_MUTATION_NAME]: ReplicacheCRUDMutator;
+};
+
+// Every mutator registered with Replicache is made with `toReplicacheMutator`,
+// which gives the mutator the Replicache write transaction as the
+// `MutationTransaction` the code that runs mutators is written against.
 
 export function extendReplicacheMutators<S extends Schema, C>(
   lc: LogContext,
@@ -37,20 +55,21 @@ export function extendReplicacheMutators<S extends Schema, C>(
       path.push(key);
       if (isMutator(mutator)) {
         const fullKey = customMutatorKey('.', path);
-        mutateObject[fullKey] = makeReplicacheMutator(
-          lc,
-          mutator,
+        mutateObject[fullKey] = toReplicacheMutator(
           schema,
-          context,
+          makeMutator(lc, mutator, schema, context),
         );
       } else if (typeof mutator === 'function') {
         const fullKey = customMutatorKey('|', path);
-        mutateObject[fullKey] = makeReplicacheMutatorLegacy(
-          lc,
-          // oxlint-disable-next-line no-explicit-any
-          mutator as CustomMutatorImpl<any>,
+        mutateObject[fullKey] = toReplicacheMutator(
           schema,
-          context,
+          makeCustomMutator(
+            lc,
+            // oxlint-disable-next-line no-explicit-any
+            mutator as CustomMutatorImpl<any>,
+            schema,
+            context,
+          ),
         );
       } else if (mutator !== null && typeof mutator === 'object') {
         processMutators(mutator, path);
@@ -62,7 +81,7 @@ export function extendReplicacheMutators<S extends Schema, C>(
   processMutators(mutators, []);
 }
 
-function makeReplicacheMutator<
+function makeMutator<
   TArgs extends ReadonlyJSONValue | undefined,
   TSchema extends Schema,
   TContext,
@@ -73,14 +92,14 @@ function makeReplicacheMutator<
   schema: TSchema,
   context: TContext,
 ): (
-  repTx: WriteTransaction,
+  mutationTx: MutationTransaction,
   args: ReadonlyJSONValue,
 ) => Promise<ReadonlyJSONValue | void> {
   return async (
-    repTx: WriteTransaction,
+    mutationTx: MutationTransaction,
     args: ReadonlyJSONValue,
   ): Promise<ReadonlyJSONValue | void> => {
-    const tx = new TransactionImpl(lc, repTx, schema);
+    const tx = new TransactionImpl(lc, mutationTx, schema);
     // fn does input validation internally
     return await mutator.fn({
       args: args as TArgs,
@@ -118,12 +137,12 @@ export function makeReplicacheMutators<const S extends Schema, C>(
   mutators: AnyMutatorRegistry | CustomMutatorDefs | undefined,
   context: C,
   lc: LogContext,
-): MutatorDefs & {_zero_crud: CRUDMutator} {
+): WithCRUD<MutatorDefs> {
   const {enableLegacyMutators = false} = schema;
 
   const replicacheMutators = {
     [CRUD_MUTATION_NAME]: enableLegacyMutators
-      ? makeCRUDMutator(schema)
+      ? toReplicacheMutator(schema, makeCRUDMutator(schema))
       : // TODO(arv): This code is unreachable since the public API prevents
         // calling CRUD mutators when enableLegacyMutators is false. Remove this.
         () =>
@@ -176,13 +195,16 @@ function extendFromMutatorRegistry<S extends Schema, C>(
     for (const value of Object.values(node)) {
       if (isMutator<S>(value)) {
         // Mutator.fn already handles validation internally
-        mutateObject[value.mutatorName] = (
-          repTx: WriteTransaction,
-          args: ReadonlyJSONValue,
-        ): Promise<ReadonlyJSONValue | void> => {
-          const tx = new TransactionImpl(lc, repTx, schema);
-          return value.fn({args, ctx: context, tx});
-        };
+        mutateObject[value.mutatorName] = toReplicacheMutator(
+          schema,
+          (
+            mutationTx: MutationTransaction,
+            args: ReadonlyJSONValue,
+          ): Promise<ReadonlyJSONValue | void> => {
+            const tx = new TransactionImpl(lc, mutationTx, schema);
+            return value.fn({args, ctx: context, tx});
+          },
+        );
       } else if (typeof value === 'object' && value !== null) {
         // Nested namespace
         walk(value);

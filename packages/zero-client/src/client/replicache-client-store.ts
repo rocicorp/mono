@@ -5,8 +5,15 @@ import type {
 } from '../../../replicache/src/impl.ts';
 import type {PatchOperation} from '../../../replicache/src/patch-operation.ts';
 import type {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
+import {
+  zeroData,
+  type WriteTransaction,
+  type WriteTransactionImpl,
+} from '../../../replicache/src/transactions.ts';
 import {assert, unreachable} from '../../../shared/src/asserts.ts';
+import {must} from '../../../shared/src/must.ts';
 import * as v from '../../../shared/src/valita.ts';
+import type {Row} from '../../../zero-protocol/src/data.ts';
 import {mutationResultSchema} from '../../../zero-protocol/src/mutation.ts';
 import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts';
 import type {QueriesPatchOp} from '../../../zero-protocol/src/queries-patch.ts';
@@ -14,11 +21,15 @@ import type {RowPatchOp} from '../../../zero-protocol/src/row-patch.ts';
 import type {Schema} from '../../../zero-types/src/schema.ts';
 import {isAggregateTableName} from '../../../zql/src/builder/builder.ts';
 import type {
+  AggregateRow,
   ClientStore,
   GotQueryChange,
   MutationResultChange,
+  MutationTransaction,
   SnapshotUpdate,
+  TableRow,
 } from './client-store.ts';
+import type {IVMSourceBranch} from './ivm-branch.ts';
 import {
   aggregateRowKey,
   desiredQueriesPrefixForClient,
@@ -122,6 +133,117 @@ export class ReplicacheClientStore implements ClientStore {
       },
     );
   }
+}
+
+/**
+ * The {@link MutationTransaction} that is the Replicache write transaction a
+ * mutator registered with Replicache is called with. A row is at the same key
+ * a poke stores it at (see {@link ReplicacheClientStore}), and the IVM
+ * sources and the auth token are those Replicache was given for the
+ * transaction (`ZeroTxData`).
+ *
+ * Nothing is read from the Replicache transaction before it is asked for.
+ */
+export class ReplicacheMutationTransaction implements MutationTransaction {
+  readonly #tx: WriteTransaction;
+  readonly #schema: Schema;
+
+  /**
+   * @param schema The client schema, for the primary keys of its tables.
+   */
+  constructor(tx: WriteTransaction, schema: Schema) {
+    this.#tx = tx;
+    this.#schema = schema;
+  }
+
+  get clientID(): string {
+    return this.#tx.clientID;
+  }
+
+  get mutationID(): number {
+    return this.#tx.mutationID;
+  }
+
+  get reason(): 'optimistic' | 'rebase' {
+    return this.#tx.reason === 'initial' ? 'optimistic' : 'rebase';
+  }
+
+  get token(): string | undefined {
+    return (this.#tx as WriteTransactionImpl)[zeroData]?.token;
+  }
+
+  get ivmBranch(): IVMSourceBranch {
+    const txData = must(
+      (this.#tx as WriteTransactionImpl)[zeroData],
+      'zero was not set on replicache internal options!',
+    );
+    return txData.ivmSources as IVMSourceBranch;
+  }
+
+  row(tableName: string, id: Row): TableRow {
+    return new ReplicacheRow(
+      this.#tx,
+      toPrimaryKeyString(
+        tableName,
+        this.#schema.tables[tableName].primaryKey,
+        id,
+      ),
+    );
+  }
+
+  aggregateRow(tableName: string, key: Row): AggregateRow {
+    return new ReplicacheRow(this.#tx, aggregateRowKey(tableName, key));
+  }
+
+  isQueryGot(queryID: string): Promise<boolean> {
+    return this.#tx.has(toGotQueriesKey(queryID));
+  }
+}
+
+/** The row at one key. Two are the same row when they have the same key. */
+class ReplicacheRow implements TableRow, AggregateRow {
+  readonly #tx: WriteTransaction;
+  readonly #key: string;
+
+  constructor(tx: WriteTransaction, key: string) {
+    this.#tx = tx;
+    this.#key = key;
+  }
+
+  has(): Promise<boolean> {
+    return this.#tx.has(this.#key);
+  }
+
+  get(): Promise<Row | undefined> {
+    return this.#tx.get(this.#key) as Promise<Row | undefined>;
+  }
+
+  set(row: Row): Promise<void> {
+    return this.#tx.set(this.#key, row);
+  }
+
+  async delete(): Promise<void> {
+    await this.#tx.del(this.#key);
+  }
+
+  is(other: AggregateRow): boolean {
+    return other instanceof ReplicacheRow && other.#key === this.#key;
+  }
+}
+
+/**
+ * `mutator` as a mutator to register with Replicache: it is called with the
+ * Replicache write transaction as a {@link ReplicacheMutationTransaction}, and
+ * what it returns or throws is returned or thrown as it is.
+ *
+ * @param schema The client schema, for the primary keys of its tables.
+ */
+export function toReplicacheMutator<TArgs, TReturn>(
+  schema: Schema,
+  mutator: (tx: MutationTransaction, args: TArgs) => TReturn,
+): (repTx: WriteTransaction, args: TArgs) => TReturn {
+  return (repTx, args) =>
+    mutator(new ReplicacheMutationTransaction(repTx, schema), args);
 }
 
 /**

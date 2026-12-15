@@ -1,10 +1,6 @@
 import type {LogContext} from '@rocicorp/logger';
-import type {ZeroTxData} from '../../../replicache/src/replicache-options.ts';
-import type {WriteTransactionImpl} from '../../../replicache/src/transactions.ts';
-import {zeroData} from '../../../replicache/src/transactions.ts';
 import {assert} from '../../../shared/src/asserts.ts';
 import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
-import {must} from '../../../shared/src/must.ts';
 import {emptyFunction} from '../../../shared/src/sentinels.ts';
 import type {DefaultSchema} from '../../../zero-types/src/default-types.ts';
 import type {Schema} from '../../../zero-types/src/schema.ts';
@@ -26,11 +22,10 @@ import {
 } from '../../../zql/src/query/query.ts';
 import type {ConditionalSchemaQuery} from '../../../zql/src/query/schema-query.ts';
 import type {ClientID} from '../types/client-state.ts';
+import type {MutationTransaction} from './client-store.ts';
 import {ZeroContext} from './context.ts';
 import {makeCRUDExecutor} from './crud.ts';
 import type {IVMSourceBranch} from './ivm-branch.ts';
-import {toGotQueriesKey} from './keys.ts';
-import type {WriteTransaction} from './replicache-types.ts';
 
 /**
  * The shape which a user's custom mutator definitions must conform to.
@@ -128,24 +123,19 @@ export class TransactionImpl<
    */
   readonly query: ConditionalSchemaQuery<TSchema>;
 
-  readonly #repTx: WriteTransaction;
+  readonly #tx: MutationTransaction;
   readonly #zeroContext: ZeroContext;
 
-  constructor(lc: LogContext, repTx: WriteTransaction, schema: TSchema) {
-    must(repTx.reason === 'initial' || repTx.reason === 'rebase');
-    const txData = getZeroTxData(repTx);
-    const ivmBranch = txData.ivmSources as IVMSourceBranch;
+  constructor(lc: LogContext, tx: MutationTransaction, schema: TSchema) {
+    // Throws when the transaction has no IVM sources.
+    const {ivmBranch} = tx;
 
-    this.#repTx = repTx;
+    this.#tx = tx;
 
-    const executor = makeCRUDExecutor(repTx, schema, ivmBranch);
+    const executor = makeCRUDExecutor(tx, schema, ivmBranch);
     this.mutate = makeTransactionMutate(schema, executor);
 
-    const zeroContext = newZeroContext(
-      lc,
-      txData.ivmSources as IVMSourceBranch,
-      repTx,
-    );
+    const zeroContext = newZeroContext(lc, ivmBranch, tx);
 
     this.query = createRunnableBuilder(zeroContext, schema);
 
@@ -153,19 +143,19 @@ export class TransactionImpl<
   }
 
   get clientID(): ClientID {
-    return this.#repTx.clientID;
+    return this.#tx.clientID;
   }
 
   get mutationID(): number {
-    return this.#repTx.mutationID;
+    return this.#tx.mutationID;
   }
 
   get reason(): 'optimistic' | 'rebase' {
-    return this.#repTx.reason === 'initial' ? 'optimistic' : 'rebase';
+    return this.#tx.reason;
   }
 
   get token(): string | undefined {
-    return (this.#repTx as WriteTransactionImpl)[zeroData]?.token;
+    return this.#tx.token;
   }
 
   run<TTable extends keyof TSchema['tables'] & string, TReturn>(
@@ -176,15 +166,10 @@ export class TransactionImpl<
   }
 }
 
-function getZeroTxData(repTx: WriteTransaction): ZeroTxData {
-  const txData = must(
-    (repTx as WriteTransactionImpl)[zeroData],
-    'zero was not set on replicache internal options!',
-  );
-  return txData as ZeroTxData;
-}
-
-export function makeReplicacheMutator<
+/**
+ * `mutator` as a function of the transaction a mutation runs in.
+ */
+export function makeCustomMutator<
   S extends Schema,
   TWrappedTransaction,
   Context,
@@ -194,11 +179,11 @@ export function makeReplicacheMutator<
   schema: S,
   context: Context,
 ): (
-  repTx: WriteTransaction,
+  mutationTx: MutationTransaction,
   args: ReadonlyJSONValue,
 ) => Promise<ReadonlyJSONValue | void> {
-  return async (repTx: WriteTransaction, args: ReadonlyJSONValue) => {
-    const tx = new TransactionImpl(lc, repTx, schema);
+  return async (mutationTx: MutationTransaction, args: ReadonlyJSONValue) => {
+    const tx = new TransactionImpl(lc, mutationTx, schema);
     return await mutator(tx, args, context);
   };
 }
@@ -214,10 +199,10 @@ function assertValidRunOptions(options: RunOptions | undefined): void {
 function newZeroContext(
   lc: LogContext,
   ivmBranch: IVMSourceBranch,
-  repTx: WriteTransaction,
+  tx: MutationTransaction,
 ) {
   // The forked branch is already populated, so there is nothing to defer.
-  return new MutatorContext(lc, ivmBranch, repTx).markPipelinesReady();
+  return new MutatorContext(lc, ivmBranch, tx).markPipelinesReady();
 }
 
 function newContextArgs(lc: LogContext, ivmBranch: IVMSourceBranch) {
@@ -245,16 +230,16 @@ function newContextArgs(lc: LogContext, ivmBranch: IVMSourceBranch) {
  */
 class MutatorContext extends ZeroContext {
   override readonly aggregatesFromSource = false;
-  readonly #repTx: WriteTransaction;
+  readonly #tx: MutationTransaction;
   readonly #synced: ZeroContext;
 
   constructor(
     lc: LogContext,
     ivmBranch: IVMSourceBranch,
-    repTx: WriteTransaction,
+    tx: MutationTransaction,
   ) {
     super(...newContextArgs(lc, ivmBranch));
-    this.#repTx = repTx;
+    this.#tx = tx;
     this.#synced = new ZeroContext(
       ...newContextArgs(lc, ivmBranch),
     ).markPipelinesReady();
@@ -269,7 +254,7 @@ class MutatorContext extends ZeroContext {
     options?: RunOptions,
   ): Promise<HumanReadable<TReturn>> {
     const queryID = queryIDOf(asQueryInternals(query));
-    return (await this.#repTx.has(toGotQueriesKey(queryID)))
+    return (await this.#tx.isQueryGot(queryID))
       ? this.#synced.run(query, options)
       : super.run(query, options);
   }

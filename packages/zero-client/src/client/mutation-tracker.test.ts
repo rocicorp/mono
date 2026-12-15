@@ -14,8 +14,11 @@ import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts'
 import type {PushResponseBody} from '../../../zero-protocol/src/push.ts';
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {ClientErrorKind} from './client-error-kind.ts';
-import {testClientStore} from './client-store-test-utils.ts';
-import {makeReplicacheMutator} from './custom.ts';
+import {
+  testClientStore,
+  testMutationTransaction,
+} from './client-store-test-utils.ts';
+import {makeCustomMutator} from './custom.ts';
 import {ClientError, isServerError} from './error.ts';
 import {toMutationResponseKey} from './keys.ts';
 import {MutationTracker} from './mutation-tracker.ts';
@@ -305,13 +308,14 @@ describe('MutationTracker', () => {
   test('mutations are not tracked on rebase', async () => {
     const {tracker: mt} = createTracker();
     mt.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
-    const mutator = makeReplicacheMutator(
+    const schema = createSchema({
+      tables: [],
+      relationships: [],
+    });
+    const mutator = makeCustomMutator(
       createSilentLogContext(),
       async () => {},
-      createSchema({
-        tables: [],
-        relationships: [],
-      }),
+      schema,
       'context',
     );
 
@@ -320,7 +324,10 @@ describe('MutationTracker', () => {
       mutationID: 1,
       [zeroData]: {},
     };
-    await mutator(tx as unknown as WriteTransaction, {});
+    await mutator(
+      testMutationTransaction(tx as unknown as WriteTransaction, schema),
+      {},
+    );
     expect(mt.size).toBe(0);
   });
 

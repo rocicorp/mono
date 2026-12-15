@@ -1,3 +1,4 @@
+import {unreachable} from '../../../shared/src/asserts.ts';
 import {assignProperty, mapValues} from '../../../shared/src/objects.ts';
 import {promiseVoid} from '../../../shared/src/resolved-promises.ts';
 import type {MaybePromise} from '../../../shared/src/types.ts';
@@ -20,9 +21,9 @@ import type {
   UpdateValue,
   UpsertValue,
 } from '../../../zql/src/mutate/crud.ts';
+import type {MutationTransaction} from './client-store.ts';
 import * as crudImpl from './crud-impl.ts';
 import type {IVMSourceBranch} from './ivm-branch.ts';
-import type {MutatorDefs, WriteTransaction} from './replicache-types.ts';
 
 export type DBMutator<S extends Schema> = S['enableLegacyMutators'] extends true
   ? {
@@ -190,31 +191,34 @@ function makeBatchCRUDMutate<S extends TableSchema>(
   };
 }
 
-export type WithCRUD<MD extends MutatorDefs> = MD & {
-  [CRUD_MUTATION_NAME]: CRUDMutator;
-};
-
 type CRUDMutate = (crudArg: CRUDMutationArg) => Promise<void>;
 
 export type CRUDMutator = (
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   crudArg: CRUDMutationArg,
 ) => Promise<void>;
 
 export function makeCRUDExecutor(
-  tx: WriteTransaction,
+  tx: MutationTransaction,
   schema: Schema,
   ivmBranch: IVMSourceBranch | undefined,
 ): CRUDExecutor {
   return (tableName, kind, value) => {
     const {primaryKey} = schema.tables[tableName];
-    return crudImpl[kind](
-      tx,
-      // oxlint-disable-next-line @typescript-eslint/no-explicit-any
-      {op: kind, tableName, primaryKey, value} as any,
-      schema,
-      ivmBranch,
-    );
+    // oxlint-disable-next-line @typescript-eslint/no-explicit-any
+    const op = {op: kind, tableName, primaryKey, value} as any;
+    switch (kind) {
+      case 'insert':
+        return crudImpl.insert(tx, op, schema, ivmBranch);
+      case 'upsert':
+        return crudImpl.upsert(tx, op, schema, ivmBranch);
+      case 'update':
+        return crudImpl.update(tx, op, ivmBranch);
+      case 'delete':
+        return crudImpl.delete(tx, op, ivmBranch);
+      default:
+        unreachable(kind);
+    }
   };
 }
 
@@ -224,7 +228,7 @@ export function makeCRUDExecutor(
 // in favor of custom mutators.
 export function makeCRUDMutator(schema: Schema): CRUDMutator {
   return async (
-    tx: WriteTransaction,
+    tx: MutationTransaction,
     crudArg: CRUDMutationArg,
   ): Promise<void> => {
     const executor = makeCRUDExecutor(tx, schema, undefined);

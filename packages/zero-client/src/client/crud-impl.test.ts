@@ -8,6 +8,7 @@ import {
   table,
 } from '../../../zero-schema/src/builder/table-builder.ts';
 import {groupKey} from '../../../zql/src/ivm/group-by.ts';
+import {testMutationTransaction} from './client-store-test-utils.ts';
 import * as crudImpl from './crud-impl.ts';
 import {IVMSourceBranch} from './ivm-branch.ts';
 import {aggregateRowKey} from './keys.ts';
@@ -54,7 +55,10 @@ function makeTx() {
       return Promise.resolve();
     },
   };
-  return {map, tx: tx as unknown as WriteTransaction};
+  return {
+    map,
+    tx: testMutationTransaction(tx as unknown as WriteTransaction, schema),
+  };
 }
 
 function branchWithCommentCount() {
@@ -150,7 +154,6 @@ test('optimistic count: insert bumps +1, delete bumps -1', async () => {
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c1'}},
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({issueId: 'i1', _0_value: 2});
@@ -203,7 +206,6 @@ test('optimistic count: moving a child to another parent moves the count', async
       primaryKey: ['id'],
       value: {id: 'c1', issueId: 'i2'},
     },
-    schema,
     branch,
   );
   expect(map.get(fromKey)).toMatchObject({issueId: 'i1', _0_value: 1});
@@ -251,7 +253,6 @@ test('optimistic count: a child with a null correlation value has no parent', as
       primaryKey: ['id'],
       value: {id: 'c1', issueId: null},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({issueId: 'i1', _0_value: 1});
@@ -361,7 +362,6 @@ test('optimistic sum: insert adds the field, delete subtracts it', async () => {
       primaryKey: ['id'],
       value: {id: 'c1'},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 10});
@@ -399,7 +399,6 @@ test('optimistic sum: a field edit adjusts by the difference', async () => {
       primaryKey: ['id'],
       value: {id: 'c1', points: 9},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 19});
@@ -463,7 +462,6 @@ test('optimistic sum: null over no contributors, 0 over a 0', async () => {
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c1'}},
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({
@@ -534,7 +532,6 @@ test('optimistic avg: adjusts sum + count and recomputes the ratio', async () =>
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c1'}},
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({
@@ -601,7 +598,6 @@ test('optimistic avg: deleting the last contributor → null', async () => {
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c1'}},
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({
@@ -704,7 +700,6 @@ test('optimistic count + where: only matching children move the count', async ()
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c2'}},
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 2});
@@ -713,7 +708,6 @@ test('optimistic count + where: only matching children move the count', async ()
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c1'}},
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 2});
@@ -749,7 +743,6 @@ test('optimistic count + where: an update moves a child in or out of the set', a
       primaryKey: ['id'],
       value: {id: 'c1', points: 8},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 1});
@@ -763,7 +756,6 @@ test('optimistic count + where: an update moves a child in or out of the set', a
       primaryKey: ['id'],
       value: {id: 'c1', points: 2},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 0});
@@ -819,7 +811,6 @@ test('optimistic sum + where: only matching children contribute the field', asyn
       primaryKey: ['id'],
       value: {id: 'c2', points: 12},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 32});
@@ -887,7 +878,6 @@ test('optimistic sum over a JSON path: only the number leaf moves the sum', asyn
       primaryKey: ['id'],
       value: {id: 'c1', meta: {p: 4, note: 'x'}},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 4, _0_count: 1});
@@ -899,7 +889,6 @@ test('optimistic sum over a JSON path: only the number leaf moves the sum', asyn
       primaryKey: ['id'],
       value: {id: 'c2', meta: {p: 6}},
     },
-    schema,
     branch,
   );
   expect(map.get(aggKey)).toMatchObject({_0_value: 10, _0_count: 2});
@@ -925,7 +914,6 @@ test('optimistic grouped sum: a group comes with its first row and goes with its
     crudImpl.delete(
       tx,
       {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id}},
-      schema,
       branch,
     );
   const group = (
@@ -979,7 +967,6 @@ test('optimistic grouped sum: a group the client lacks only comes with a new row
       primaryKey: ['id'],
       value: {id: 'c1', points: 7},
     },
-    schema,
     branch,
   );
   expect(map.has(key)).toBe(false);
@@ -1007,7 +994,6 @@ test('optimistic grouped sum: a row stored without its row count is never remove
   await crudImpl.delete(
     tx,
     {op: 'delete', tableName: 'comment', primaryKey: ['id'], value: {id: 'c1'}},
-    schema,
     branch,
   );
   // Its sum moves, but without a row count it can't tell it's empty.
