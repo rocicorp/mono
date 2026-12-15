@@ -207,7 +207,7 @@ export function shardSetup(
     "rank"               BIGSERIAL,
     "slot"               TEXT NOT NULL,
     "version"            TEXT,  -- replaced by generation, slated for deletion
-    "epoch"              INT4 DEFAULT 0,
+    "epoch"              TEXT DEFAULT '0',
     "generation"         TEXT NOT NULL,
     "stage"              INT4 DEFAULT ${InitialSync},
     "backupPath"         TEXT,  -- subpath within the litestream backup URL
@@ -258,8 +258,9 @@ const replicaInfoSchema = v.object({
   id: v.string(),
   rank: v.bigint(),
   slot: v.string(),
-  // The column is INT4 on shards created before epochs became TEXT (and is
-  // read as a number); accept both and normalize to a string.
+  // The column is INT4 on shards before upstream schema v43 (and is read as
+  // a number); accept both and normalize to a string.
+  // TODO: Parse only strings once nothing can run against a shard before v43.
   epoch: v.union(v.number(), v.string()).map(String),
   generation: v.string(),
   stage: replicaStageSchema,
@@ -524,9 +525,9 @@ export async function getRestoreCandidates(
       -- coalesce on the newest generation in the epoch
       --
       -- "epoch" is compared as TEXT explicitly because the column is INT4 on
-      -- older shards: an uncast parameter would be prepared as INT4, and the
-      -- cached statement would then fail ("operator does not exist: text =
-      -- integer") once the column is altered to TEXT.
+      -- shards before v43: an uncast parameter would be prepared as INT4, and
+      -- the cached statement would then fail ("operator does not exist: text
+      -- = integer") once the column is altered to TEXT.
       WHERE generation = (
         SELECT MAX(r.generation)
           FROM ${schema}.replicas r

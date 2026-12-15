@@ -495,22 +495,19 @@ export const zeroOptions = {
     pgReplicationEpoch: {
       type: v.string().optional(() => '0'),
       desc: [
-        `Replication managers sharing the same epoch attempt to converge on a single`,
-        `generation (i.e. the result of an initial-sync); if multiple tasks are started`,
-        `simultaneously, they coordinate with each other such that one performs the`,
-        `initial-sync while the others wait for it.`,
+        `Replication managers with the same epoch converge on a single generation`,
+        `(i.e. the result of an initial-sync): if several start at the same time, one`,
+        `performs the initial-sync while the others wait for it.`,
         ``,
-        `Incrementing the epoch is the way to reliably force a resync; a replication manager`,
-        `on a new epoch will ignore any replicas on other epochs.`,
+        `Changing the epoch reliably forces a resync: a replication manager ignores`,
+        `replicas from any other epoch. The epoch is an opaque label compared as an`,
+        `exact string (e.g. a date or a deploy ID), so "1" and "01" are different epochs.`,
         ``,
-        `Note that changing the {bold ZERO_LITESTREAM_BACKUP_URL} generally achieves a resync`,
-        `as well, but with high available replication managers, changing only the backup url can`,
-        `lead to confusion if an old replication manager is performing initial sync, causing the`,
-        `new replication manager to wait for it. Incrementing the replication epoch is recommended`,
-        `instead.`,
+        `Changing {bold ZERO_LITESTREAM_BACKUP_URL} generally forces a resync as well, but with`,
+        `high-availability replication managers, a new replication manager may wait for`,
+        `an old one that is still performing initial sync. Changing the replication epoch`,
+        `is recommended instead.`,
       ],
-      // TODO: Unhide when the db's epoch column is migrated to a text value in v1.14.
-      hidden: true,
     },
 
     // Temporary rollout gate. This defaults off for the compatibility

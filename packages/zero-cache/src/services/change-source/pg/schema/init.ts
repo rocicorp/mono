@@ -22,6 +22,13 @@ import {
 } from './shard.ts';
 
 /**
+ * The rollback limit once `replicas."epoch"` is TEXT: servers before v1.13
+ * (at most v33) fail to parse a TEXT epoch, whereas every v1.13 server (v40
+ * with the partial-index triggers off, v41 with them on) reads either type.
+ */
+const EPOCH_TEXT_MIN_SAFE_VERSION = 40;
+
+/**
  * Ensures that a shard is set up for initial sync.
  */
 export async function ensureShardSchema(
@@ -33,7 +40,9 @@ export async function ensureShardSchema(
   const initialSetup: Migration = {
     migrateSchema: (lc, tx) =>
       setupTablesAndReplication(lc, tx, shard, installPartialIndexTriggers),
-    minSafeVersion: 1,
+    // A new shard skips the incremental migrations, but is created with the
+    // TEXT epoch of v43.
+    minSafeVersion: EPOCH_TEXT_MIN_SAFE_VERSION,
   };
   await runSchemaMigrations(
     lc,
@@ -392,17 +401,32 @@ function getIncrementalMigrations(
       },
     },
 
+    // v43: Store epochs as TEXT. Servers since v1.13 read either type, and
+    // compare and select the column as TEXT so that their prepared statements
+    // survive the change. Altering a column that is already TEXT (i.e. when
+    // re-run after a rollback to v1.13) is a no-op.
+    43: {
+      migrateSchema: async (_, sql) => {
+        await sql`
+          ALTER TABLE ${sql(upstreamSchema(shard))}.replicas
+            ALTER COLUMN "epoch" TYPE TEXT USING "epoch"::text,
+            ALTER COLUMN "epoch" SET DEFAULT '0';
+        `;
+      },
+      minSafeVersion: EPOCH_TEXT_MIN_SAFE_VERSION,
+    },
+
     // Note: While this is conditional, it always has to be bumped to the last
-    // version. (It was v29, v31, v33, v35, v37, v38, v39, v40 and v41, and is
-    // re-run for shards at those versions when it is bumped, which is harmless
-    // as setupTriggers() is idempotent.)
+    // version. (It was v29, v31, v33, v35, v37, v38, v39, v40, v41 and v42,
+    // and is re-run for shards at those versions when it is bumped, which is
+    // harmless as setupTriggers() is idempotent.)
     ...(installPartialIndexTriggers
       ? {
-          // v42: Upgrade the DDL event triggers to include partial indexes in
+          // v44: Upgrade the DDL event triggers to include partial indexes in
           // schema snapshots. Note that setupTriggers() also refreshes the
           // stored "publishedSchema" so that the change in format does not
           // manifest as a spurious schema change.
-          42: {
+          44: {
             migrateSchema: async (lc, sql) => {
               const [{publications}] = await sql<{publications: string[]}[]>`
                 SELECT publications FROM ${sql(shardConfigTable)}`;
