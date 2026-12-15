@@ -33,7 +33,7 @@ const {Backend} = await import('../demo/backend.ts');
 const {mutators} = await import('../demo/mutators.ts');
 const {ZeroBackend} = await import('../demo/zero-backend.ts');
 const {tableQuery, zeroMutators} = await import('../demo/zero-mutators.ts');
-const {connectLocal} = await import('../src/mod.ts');
+const {closeLocal, connectLocal} = await import('../src/mod.ts');
 
 async function until(condition: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 1000; i++) {
@@ -102,18 +102,22 @@ test('the in-process hub holds the one WebSocket to a Zero server', async () => 
   class FakeWebSocket {
     onmessage: ((event: {data: unknown}) => void) | null = null;
     onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
     #open = true;
+    binaryType = '';
     readonly #server = {
+      binaryType: 'arraybuffer',
       onmessage: null as ((event: {data: unknown}) => void) | null,
       onclose: null as (() => void) | null,
-      send: (data: string) =>
+      onerror: null,
+      send: (data: string | ArrayBuffer) =>
         void setTimeout(() => this.#open && this.onmessage?.({data})),
       close: () => this.close(),
     };
     constructor(url: string) {
       backend.connect(url, this.#server);
     }
-    send(data: string) {
+    send(data: string | ArrayBuffer) {
       setTimeout(() => this.#open && this.#server.onmessage?.({data}));
     }
     close() {
@@ -165,4 +169,5 @@ test('the in-process hub holds the one WebSocket to a Zero server', async () => 
   assert.equal(backend.opened, 1);
   a.close();
   b.close();
+  closeLocal('zero-app');
 });

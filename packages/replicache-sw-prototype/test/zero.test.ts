@@ -22,8 +22,10 @@ type Tab = Rep<typeof zeroMutators>;
 function socketPair(): [Socket, Socket] {
   let open = true;
   const end = (other: () => Socket): Socket => ({
+    binaryType: 'arraybuffer',
     onmessage: null,
     onclose: null,
+    onerror: null,
     send(data) {
       setTimeout(() => open && other().onmessage?.({data}));
     },

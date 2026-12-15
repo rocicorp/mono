@@ -146,7 +146,7 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 2,266 lines (`src/`). That number is not comparable
+The prototype's core is 2,388 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
@@ -196,6 +196,12 @@ tab that other tabs depend on, with failover.
   `Promise.withResolvers` all removed from the environment.
   The same setup syncs two clients over one WebSocket to the mock Zero
   server, with `WebSocket` the only global it needs.
+- With the socket link against real zero-cache and Postgres
+  (`zero-cache/`, not part of `npm test`): the same six scenarios and 3 fuzz
+  seeds pass. What it took: the `Sec-WebSocket-Protocol` header and `ts`
+  parameter zero-cache requires, the client schema, binary poke chunks,
+  pings, treating a socket error as a close, and a TTL of zero on queries,
+  without which rows of a query nobody wants stay five minutes.
 - With the socket link against a mock Zero server (`demo/zero-backend.ts`):
   two tabs make one connection; the server sees one client wanting the union
   of their queries; rows nobody asked for do not arrive, and rows only a
@@ -324,14 +330,14 @@ since they run in the tab on a data structure the prototype does not have.
 4. **Version skew.** Two builds with different worker URLs make two workers.
    Here the second waits on the lock forever. It needs an `onUpdateNeeded`
    equivalent, and a rule for what happens if old tabs never reload.
-5. **Zero.** The socket link shows the hub's side works against a mock. It
-   was not run against zero-cache, which I did not read: whether it accepts
-   mutations from client IDs that never connected is the first thing to
-   check. The link reads pokes as JSON parts, which the protocol stopped
-   sending at version 52 in favor of binary chunks. Not built: auth, ping,
-   `update` row ops, mutation results, the client schema, query expiry, and
-   everything on the tab's side of Zero, where queries run over rows held in
-   memory in full, so neither lazy rows nor forgetting apply there.
+5. **Zero.** The socket link runs against real zero-cache (see
+   `zero-cache/`), at the current protocol version. zero-cache accepts
+   mutations under client IDs that never connected and confirms them. Not
+   built: auth, mutation results (zero-cache sends them; the link drops
+   them and never acknowledges them), row keys for compound primary keys
+   as zero-client hashes them, client-to-server name mapping, and
+   everything on the tab's side of Zero, where queries run over rows held
+   in memory in full, so neither lazy rows nor forgetting apply there.
 6. **Deployment.** A separate worker script: bundler support, CSP
    `worker-src`, harder debugging.
 7. **The tab that talks to the server**, when `pusher` or `puller` are

@@ -8,5 +8,5 @@ export type {HubOptions} from './hub.ts';
 export type * from './protocol.ts';
 export {localPorts} from './protocol.ts';
 export {httpPuller, httpPusher} from './http.ts';
-export {connectLocal} from './local.ts';
+export {closeLocal, connectLocal} from './local.ts';
 export {Storage} from './storage.ts';

@@ -52,8 +52,10 @@ export async function start(port: number) {
   const zero = new ZeroBackend();
   new WebSocketServer({server}).on('connection', (ws, req) => {
     const socket: Socket = {
+      binaryType: 'arraybuffer',
       onmessage: null,
       onclose: null,
+      onerror: null,
       send: data => ws.send(data),
       close: () => ws.close(),
     };

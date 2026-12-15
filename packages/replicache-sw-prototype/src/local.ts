@@ -46,3 +46,9 @@ export function connectLocal<M extends Mutators>(options: {
   hub.connect(hubPort);
   return new Rep({port: tabPort, mutators, cacheLimit});
 }
+
+/** Stops the hub for `name`, and with it its connection to the server. */
+export function closeLocal(name: string): void {
+  hubs.get(name)?.close();
+  hubs.delete(name);
+}

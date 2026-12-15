@@ -62,7 +62,16 @@ export type Request =
  * Something a tab wants the server to keep in sync, for servers that sync
  * queries, not everything. `hash` identifies it; the rest is for the server.
  */
-export type Query = {hash: string; name?: string; args?: JSONValue[]};
+export type Query = {
+  hash: string;
+  name?: string;
+  args?: JSONValue[];
+  /**
+   * How long, in ms, the server keeps the query's rows once no tab wants it.
+   * zero-cache keeps them five minutes if this is not given.
+   */
+  ttl?: number;
+};
 
 export type Pusher = (request: PushRequest) => Promise<void>;
 export type Puller = (request: PullRequest) => Promise<PullResponse>;

@@ -1,0 +1,11 @@
+{
+  "name": "replicache-sw-prototype-zero-cache",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@rocicorp/zero": "1.14.0-head-8cdb860c-20261215"
+  },
+  "scripts": {
+    "test": "node --test zero-cache.test.ts"
+  }
+}

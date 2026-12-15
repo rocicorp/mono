@@ -149,6 +149,9 @@ export class ZeroBackend {
         }
         this.#flushAll();
         break;
+      case 'ping':
+        this.#send(c, ['pong', {}]);
+        break;
       case 'deleteClients':
         for (const clientID of message[1].clientIDs ?? []) {
           this.deleted.push(clientID);
@@ -221,10 +224,18 @@ export class ZeroBackend {
     const pokeID = String(++this.#version);
     const cookie = pokeID.padStart(8, '0');
     this.#send(c, ['pokeStart', {pokeID, baseCookie: cvr.cookie}]);
-    this.#send(c, [
-      'pokePart',
+    // As zero-cache does since protocol 52: the UTF-8 of a JSON array of
+    // parts, cut anywhere, each piece after a zero byte.
+    const parts: PokePartBody[] = [
       {pokeID, lastMutationIDChanges, rowsPatch, gotQueriesPatch},
-    ]);
+    ];
+    const bytes = new TextEncoder().encode(JSON.stringify(parts));
+    const cut = Math.floor(bytes.length / 2);
+    for (const piece of [bytes.subarray(0, cut), bytes.subarray(cut)]) {
+      const chunk = new Uint8Array(piece.length + 1);
+      chunk.set(piece, 1);
+      c.socket.send(chunk.buffer);
+    }
     this.#send(c, ['pokeEnd', {pokeID, cookie}]);
     c.group.cvr = {cookie, rows, lmids: new Map(lmids)};
     c.got = new Set(queries.keys());
