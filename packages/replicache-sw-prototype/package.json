@@ -1,0 +1,17 @@
+{
+  "name": "replicache-sw-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc",
+    "test": "node --test test/hub.test.ts",
+    "build": "esbuild demo/app.ts src/worker.ts --bundle --format=esm --outbase=. --outdir=demo/out",
+    "demo": "npm run build && node demo/server.ts",
+    "test:browser": "npm run build && node test/browser.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

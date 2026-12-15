@@ -1,0 +1,125 @@
+// Real Chromium: SharedWorker, IndexedDB and Web Locks. Run `npm run test:browser`.
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {start} from '../demo/server.ts';
+
+// Playwright is installed globally in the dev container, not as a dependency.
+type Page = {
+  goto(url: string): Promise<unknown>;
+  click(selector: string): Promise<void>;
+  close(): Promise<void>;
+  evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
+  waitForFunction(fn: () => unknown): Promise<unknown>;
+  on(event: string, listener: (arg: {text(): string}) => void): void;
+};
+const {chromium} = createRequire(import.meta.url)('playwright');
+
+const server = await start(0);
+const browser = await chromium.launch();
+const context = await browser.newContext();
+
+async function open(): Promise<Page> {
+  const page: Page = await context.newPage();
+  page.on('console', m => console.log('  [page]', m.text()));
+  page.on('pageerror', e => console.log('  [page error]', e));
+  await page.goto(server.url);
+  await page.waitForFunction(() => 'rep' in window);
+  return page;
+}
+
+const count = (page: Page, want: number) =>
+  page.waitForFunction(
+    // Runs in the page, where `want` does not exist: it is inlined below.
+    new Function(
+      `return document.getElementById('count').textContent === '${want}'`,
+    ) as () => unknown,
+  );
+
+const pending = (page: Page) =>
+  page.evaluate(() => (window as any).rep.pendingCount as number);
+
+const locks = (page: Page) =>
+  page.evaluate(async () =>
+    (await navigator.locks.query()).held!.map(l => l.name!.split(':')[0]),
+  );
+
+async function step(name: string, fn: () => Promise<void>) {
+  await fn();
+  console.log('ok -', name);
+}
+
+try {
+  let a = await open();
+  let b = await open();
+
+  await step('two tabs, one worker: one db lock, two tab locks', async () => {
+    assert.deepEqual((await locks(a)).sort(), ['rep-db', 'rep-tab', 'rep-tab']);
+  });
+
+  await step('a click in one tab shows in the other with the server down', async () => {
+    server.state.failing = true;
+    await a.click('#inc');
+    await count(a, 1);
+    await count(b, 1);
+    assert.equal(server.backend.pushes, 0);
+    assert.equal(await pending(b), 1);
+  });
+
+  await step('the server coming back confirms it everywhere', async () => {
+    server.state.failing = false;
+    await a.evaluate(() => (window as any).rep.pull());
+    await a.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    await b.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    assert.deepEqual(server.backend.entries(), [['count', 1]]);
+  });
+
+  await step('a closed tab gives up its lock', async () => {
+    await b.close();
+    await a.waitForFunction(async () => {
+      const {held} = await navigator.locks.query();
+      return held!.filter(l => l.name!.startsWith('rep-tab')).length === 1;
+    });
+  });
+
+  let deadClient = '';
+  await step('offline mutations survive every tab closing', async () => {
+    server.state.failing = true;
+    deadClient = await a.evaluate(() => (window as any).rep.clientID as string);
+    await a.click('#inc');
+    await a.click('#inc');
+    await a.waitForFunction(() => (window as any).rep.unackedCount === 0);
+    await a.close();
+    // No tab left, so the worker is gone. Only IndexedDB remembers.
+    a = await open();
+    await count(a, 3);
+    assert.equal(await pending(a), 2);
+    assert.deepEqual(server.backend.entries(), [['count', 1]]);
+  });
+
+  await step('a new tab pushes the dead tab\'s mutations', async () => {
+    server.state.failing = false;
+    await a.evaluate(() => (window as any).rep.pull());
+    await a.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    assert.deepEqual(server.backend.entries(), [['count', 3]]);
+    // One from the first step, two made offline.
+    assert.equal(server.backend.clients.get(deadClient)?.lastMutationID, 3);
+    await count(a, 3);
+  });
+
+  await step('requests come from one place', async () => {
+    b = await open();
+    const c = await open();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const before = server.backend.pulls;
+    await new Promise(resolve => setTimeout(resolve, 4500));
+    const pulls = server.backend.pulls - before;
+    // pullInterval is 2s. Three tabs each pulling would make 6 or more.
+    assert.ok(pulls >= 2 && pulls <= 3, `${pulls} pulls in 4.5s with 3 tabs`);
+    await c.close();
+  });
+
+  console.log('all browser steps passed');
+} finally {
+  await browser.close();
+  server.close();
+}

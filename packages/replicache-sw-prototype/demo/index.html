@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Shared worker prototype</title>
+<style>
+  body {
+    font: 16px system-ui;
+    max-width: 40em;
+    margin: 2em auto;
+  }
+  small {
+    color: gray;
+  }
+</style>
+<h1>Count: <span id="count">…</span> <button id="inc">+1</button></h1>
+<form id="add"><input id="text" placeholder="Add an item" /></form>
+<ul id="items"></ul>
+<p><small id="status"></small></p>
+<script type="module" src="out/demo/app.js"></script>
