@@ -15,22 +15,35 @@ npm run demo           # http://localhost:8787, open in several tabs
 
 ```
 tab ── MessagePort ──┐
-tab ── MessagePort ──┼── hub (SharedWorker) ── IndexedDB
-tab ── MessagePort ──┘        └── push / pull ── server
+tab ── MessagePort ──┼── hub (SharedWorker) ── kv Store (IndexedDB, ...)
+tab ── MessagePort ──┘
+ └── pusher / puller ── server      (the one tab the hub picked)
 ```
 
 **Hub** (`src/hub.ts`). Its whole state is:
 
-- the last server snapshot (in IndexedDB only), as pages of up to 32
-  neighboring rows plus a directory of page boundaries,
+- the last server snapshot (in storage only), as pages of neighboring rows
+  plus a directory of page boundaries,
 - the cookie and client group ID,
 - an ordered log of pending mutations (`{clientID, id, name, args}`).
 
-It never runs a mutator, so it needs no application code. It appends
-mutations to the log, pushes the log, pulls, and applies a pull in one
-IndexedDB transaction: rewrite the touched pages, move cookie, delete
-confirmed log entries.
-Every change is broadcast to all tabs in the order it was committed.
+It never runs a mutator and never calls the server, so it needs no
+application code. It appends mutations to the log, decides when to push and
+pull, and applies a pull in one storage transaction: rewrite the touched
+pages, move cookie, delete confirmed log entries. Every change is broadcast
+to all tabs in the order it was committed.
+
+**Storage** (`src/storage.ts`) goes through Replicache's own `Store`
+interface, so whatever is passed as `kvStore` today works: the worker uses
+Replicache's `IDBStore`, the tests its `MemStore`.
+
+**Network.** `pusher` and `puller` stay functions the app gives to the tab,
+as today (`httpPusher` and `httpPuller` are what `pushURL` and `pullURL`
+mean). The hub asks the most recently active tab to call them and waits for
+the answer. If that tab closes, or does not answer in time because the
+browser froze it, the next request goes to another tab. There is no leader
+election: the SharedWorker is the one coordinator by construction, and
+picking a tab is its decision alone.
 
 **Tab** (`src/client.ts`). Reads rows of the snapshot from the hub when a
 transaction needs them, by key or by key prefix, and keeps what it has read.
@@ -54,12 +67,17 @@ from. If that is newer than the version the transaction started on, the
 transaction is thrown away and run again once the tab has caught up. Queries
 and mutators must already tolerate being re-run.
 
-**Web Locks** do two jobs:
+**Web Locks** do two jobs, in the SharedWorker setup only:
 
 - `rep-db:<name>`, held by the worker for life: one owner per database, even
   if two builds start two different worker scripts.
 - `rep-tab:<uuid>`, held by each tab: a MessagePort has no close event, so the
   worker requests the same lock and is granted it when the tab is gone.
+
+**Without a SharedWorker** (`connectLocal` in `src/local.ts`) the same hub
+runs in the same JavaScript context as its clients, connected by ports that
+are a queue and a microtask: no MessageChannel, no copying, no locks. This
+is the setup for React Native, with a sqlite `Store`.
 
 Client IDs stay per tab and the push/pull wire format is unchanged (protocol
 version 1), so `tx.clientID` and existing backends keep working.
@@ -91,13 +109,12 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 1,219 lines (`src/`). That number is not comparable
+The prototype's core is 1,384 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
-`#catchUp`, `Base`, the retry, `Storage`, and the hub's `connect` and
-`#applyPull`) is
-around 450 lines.
+`#catchUp`, `Base`, the retry, `Storage`, and the hub's `connect`,
+`#request` and `#applyPull`) is around 500 lines.
 
 ## What the tests show
 
@@ -112,15 +129,21 @@ around 450 lines.
 - A transaction whose reads straddle a pull sees one snapshot, not two.
 - A key written but never read still notifies when the server disagrees.
 - Paged storage equals a plain map under random puts, deletes, clears and
-  reloads, with pages small enough to split constantly.
-- Ten tabs cause one push and one pull for one mutation.
+  reloads, with pages small enough to split constantly, and leaves no page
+  behind that the directory does not name.
+- Pushes and pulls run in the tab last used. When it closes mid-request, or
+  never answers, another tab finishes the job.
+- Two clients share an in-process hub with `MessageChannel`, `SharedWorker`,
+  `structuredClone`, IndexedDB, `crypto`, `fetch`, `navigator` and
+  `Promise.withResolvers` all removed from the environment.
 - Fuzz, 8 seeds x 300 steps of random mutations, tabs opening and closing,
   outages and worker restarts: no mutation lost or applied twice, all tabs,
   their subscriptions' last values and storage equal the server, log empty.
 - Chromium: the same through a real SharedWorker and IndexedDB, plus the lock
   bookkeeping.
 
-Not shown: any browser other than Chromium, and Chrome on Android in particular.
+Not shown: any browser other than Chromium, Chrome on Android in particular,
+and anything on an actual React Native runtime or sqlite store.
 
 ## Measurements
 
@@ -135,40 +158,45 @@ Median ms (min–max), 5 samples
 
 | Scenario | Part | Replicache | Prototype |
 |---|---|---|---|
-| startup, read 100 of 100,000 stored | first | 85 (68–93) | 97 (74–104) |
-| startup, read 100 of 100,000 stored | second | 55 (43–67) | 62 (43–91) |
-| startup, scan 111 of 100,000 stored | first | 42 (39–51) | 15 (14–15) |
-| startup, scan 111 of 100,000 stored | second | 27 (25–34) | 2.3 (1.9–3.5) |
-| pull that rebases 1,000 pending mutations | total | 55 (51–62) | 11 (8.7–49) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | total | 168 (131–176) | 3.2 (2.5–4.5) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 34 (31–41) | 2.3 (2.2–3.0) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 83 (65–94) | 0.0 (0.0–0.0) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 49 (32–53) | 0.4 (0.3–2.2) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | total | 773 (643–781) | 23 (22–26) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 87 (72–99) | 23 (21–26) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 512 (447–555) | 0.0 (0.0–0.0) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 146 (124–169) | 0.6 (0.4–0.6) |
-| pull 1000 new 1 KB values | visible | 46 (42–52) | 54 (40–58) |
-| pull 1000 new 1 KB values | durable | 89 (79–97) | 54 (40–58) |
-| pull 10000 new 1 KB values | visible | 341 (325–350) | 439 (408–539) |
-| pull 10000 new 1 KB values | durable | 638 (622–658) | 439 (408–539) |
+| startup, read 100 of 100,000 stored | first | 73 (64–96) | 74 (73–96) |
+| startup, read 100 of 100,000 stored | second | 54 (46–63) | 48 (38–60) |
+| startup, scan 111 of 100,000 stored | first | 34 (32–39) | 18 (15–20) |
+| startup, scan 111 of 100,000 stored | second | 20 (16–23) | 3.0 (2.6–4.4) |
+| pull that rebases 1,000 pending mutations | total | 50 (45–53) | 13 (11–15) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | total | 133 (121–182) | 3.3 (2.4–4.5) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 32 (26–59) | 2.4 (2.1–3.7) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 66 (58–84) | 0.0 (0.0–0.0) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 37 (33–44) | 0.8 (0.3–0.9) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | total | 681 (665–790) | 22 (18–24) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 86 (77–107) | 22 (17–23) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 459 (446–551) | 0.0 (0.0–0.0) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 146 (129–155) | 0.5 (0.3–0.5) |
+| pull 1000 new 1 KB values | visible | 45 (40–48) | 57 (53–65) |
+| pull 1000 new 1 KB values | durable | 86 (78–95) | 57 (53–65) |
+| pull 10000 new 1 KB values | visible | 275 (267–284) | 432 (399–469) |
+| pull 10000 new 1 KB values | durable | 529 (503–531) | 432 (399–469) |
 
-- **Startup is about level for point reads and faster for scans.** Reading
-  100 scattered keys is 100 round trips to the worker, each loading a page
-  of 32 rows to return one. A scan is one round trip. An earlier version that
-  sent the whole snapshot to each tab took 4 seconds here.
-- **A pull is on disk sooner, 1.5 times, and visible slightly later, 1.2 to
-  1.3 times**, because the hub writes before it tells the tabs. With one
-  IndexedDB row per key this was 2 times slower: the write was 70% of the
-  time, and it followed the number of puts, not the bytes (10,000 one-row
-  puts took 670 ms, the same rows in 100 puts 33 ms). That is why rows are
-  stored in pages. Sending the patch to the tabs is 2 to 3% of the time.
-- **Cross-tab delivery is 30 to 50 times faster**, because nothing is
+- **Startup is level for point reads and faster for scans**, 2 to 7 times.
+  A point read costs about 0.5 ms: the round trip to the worker and one
+  store read. Replicache also pays one store read per leaf it has not
+  loaded, so scattered point reads can match it at best. Page size hardly
+  matters (45 to 60 ms per 100 reads with 2 to 32 rows per page).
+- **A pull is on disk sooner, 1.2 to 1.5 times, and visible later, 1.3 to
+  1.6 times**, because the hub writes before it tells the tabs. The time is
+  mostly the store write, and that follows the number of writes, not the
+  bytes: 10,000 one-row IndexedDB puts took 670 ms, the same rows in 100 puts
+  33 ms. That is why rows are stored in pages. Passing the response from the
+  tab to the hub and the patch back to the tabs is a few percent.
+- **Cross-tab delivery is 30 to 40 times faster**, because nothing is
   persisted or refreshed. Replicache's `mutate` column is slower mostly
   because it writes a B+tree where the prototype writes a `Map`; that part is
   not the architecture. The `persist` and `deliver` columns are.
-- **The rebase is 5 times faster**, for the same `Map` reason. It shows
+- **The rebase is 4 times faster**, for the same `Map` reason. It shows
   replaying into an overlay is not a new cost, nothing more.
+
+Earlier versions, for the record: sending the whole snapshot to each tab
+made startup take 4 seconds here, and one IndexedDB row per key made pulls
+twice as slow as Replicache.
 
 The upstream numbers for persist and refresh have no counterpart, and
 populate, scan of loaded data, subscriptions and indexes were not measured,
@@ -182,15 +210,17 @@ since they run in the tab on a data structure the prototype does not have.
    never forgets a row, and forgetting safely needs thought, because "no
    subscription read this" is what lets a tab drop parts of a patch. A
    long-running transaction is re-run if a pull lands under it.
-2. **User closures.** `puller`, `pusher` and `getAuth` are functions in the
-   tab. A worker cannot call them. Options: URLs only, RPC to some tab, or the
-   app supplies the worker module. Each is an API change.
-3. **The fallback decides the outcome.** Where SharedWorker is missing (React
-   Native and the sqlite stores, possibly some WebViews) the hub can run in
-   process, which is what the Node tests do. That only works where there is
-   a single "tab". If any multi-tab environment without SharedWorker must be
-   supported, the current design has to stay alongside, and nothing got
-   simpler.
+2. **A custom store in a browser with several tabs.** `pusher` and `puller`
+   are solved by asking a tab. A custom `kvStore` object also lives in a tab,
+   where the worker cannot use it. Either the hub asks a tab for every store
+   operation too (an extra hop per read, and a frozen tab stalls everyone),
+   or the whole hub runs in a leader tab (election, failover, resending), or
+   a custom store has to be a module the worker can import. Not built.
+3. **Several tabs without SharedWorker.** `connectLocal` covers one context.
+   Tabs in a browser without SharedWorker would each get their own hub on
+   the same store, which is wrong. That needs the leader tab from point 2,
+   or the current design kept alongside, in which case little got simpler.
+   `getAuth` is not built, but would run in the tab next to the puller.
 4. **Version skew.** Two builds with different worker URLs make two workers.
    Here the second waits on the lock forever. It needs an `onUpdateNeeded`
    equivalent, and a rule for what happens if old tabs never reload.
@@ -198,10 +228,14 @@ since they run in the tab on a data structure the prototype does not have.
    queries. One connection in a worker is a protocol redesign, not evaluated.
 6. **Deployment.** A separate worker script: bundler support, CSP
    `worker-src`, harder debugging.
-7. **Durability window.** A mutation is lost if the tab dies before its
+7. **The tab that talks to the server** is on the main thread and can be
+   throttled in the background. The hub prefers the tab last used and moves
+   on after a timeout, 30 seconds by default. I did not measure how browsers
+   treat a background tab holding a Web Lock.
+8. **Durability window.** A mutation is lost if the tab dies before its
    message reaches the worker. That is shorter than today's persist delay,
    but the worker is also one process whose death stops everything.
-8. **Not built:** indexes, scan options, `experimentalWatch`, auth, error
+9. **Not built:** indexes, scan options, `experimentalWatch`, auth, error
    responses (`ClientStateNotFound`, `VersionNotSupported`), storage failure
    (a failed log append is never acknowledged), recovery of other databases'
    mutations, collection of old databases. Scans walk every row the tab
