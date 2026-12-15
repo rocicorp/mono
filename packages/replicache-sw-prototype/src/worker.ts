@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import {Hub, type HubOptions} from './hub.ts';
-import {IDBStorage} from './storage.ts';
+import {IDBKV, Storage} from './storage.ts';
 
 declare const self: SharedWorkerGlobalScope;
 
@@ -20,7 +20,7 @@ const whenLockFree = (lockName: string) =>
 // whose worker script has a different URL, waits here until the first is gone.
 const hub = new Promise<Hub>(resolve => {
   void navigator.locks.request(`rep-db:${config.name}`, async () => {
-    const storage = await IDBStorage.open(`rep:${config.name}`);
+    const storage = new Storage(await IDBKV.open(`rep:${config.name}`));
     resolve(await Hub.open(storage, {...config, whenGone: whenLockFree}));
     await new Promise(() => {});
   });

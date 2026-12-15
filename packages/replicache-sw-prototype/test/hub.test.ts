@@ -6,7 +6,8 @@ import {Backend} from '../demo/backend.ts';
 import {mutators} from '../demo/mutators.ts';
 import {
   Hub,
-  MemStorage,
+  MemKV,
+  Storage,
   Rep,
   type Down,
   type Entry,
@@ -17,7 +18,7 @@ import {
 
 type Tab = Rep<typeof mutators>;
 
-class CountingStorage extends MemStorage {
+class CountingStorage extends Storage {
   gets = 0;
   scans = 0;
 
@@ -35,7 +36,8 @@ class CountingStorage extends MemStorage {
 /** One browser profile: a backend, storage, a hub and any number of tabs. */
 class World {
   readonly backend = new Backend();
-  readonly storage = new CountingStorage();
+  readonly kv = new MemKV();
+  storage = new CountingStorage(this.kv);
   /** The last value each tab's subscriptions delivered. */
   readonly shown = new Map<Tab, {k?: Entry[]; list?: JSONValue}>();
   readonly tabs = new Set<Tab>();
@@ -61,6 +63,8 @@ class World {
   };
 
   async openHub() {
+    // A new worker knows only what the old one wrote.
+    this.storage = new CountingStorage(this.kv);
     this.hub = await Hub.open(this.storage, {
       pushURL: 'push',
       pullURL: 'pull',

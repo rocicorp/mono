@@ -12,7 +12,7 @@ import {
   jsonObjectTestData,
 } from '../../shared/src/test-data.ts';
 import {connect} from '../src/browser.ts';
-import {IDBStorage, type JSONValue, type WriteTx} from '../src/mod.ts';
+import {IDBKV, Storage, type JSONValue, type WriteTx} from '../src/mod.ts';
 
 type Times = Record<string, number>;
 
@@ -72,7 +72,8 @@ function seen(rep: Rep, key: string, want?: unknown): Promise<void> {
 }
 
 async function seedPrototype(name: string, numKeys: number) {
-  const storage = await IDBStorage.open(`rep:${name}`);
+  const storage = new Storage(await IDBKV.open(`rep:${name}`));
+  await storage.load();
   const values = jsonArrayTestData(numKeys, 1024);
   await storage.applyPull(
     values.map((v, i) => ({
