@@ -59,6 +59,8 @@ export type HubConfig = {
   server: string;
   /** `schema.tables` of the app's Zero schema. */
   tables: Record<string, TableSchema>;
+  /** Who the tabs' tokens are for. One database is one user's. */
+  userID?: string | undefined;
 };
 
 /** Tab -> hub. */

@@ -185,8 +185,7 @@ test('tabs agree on the order of mutations made at the same time', async () => {
   }
   await until(() => a.pendingCount === 20 && b.pendingCount === 20);
   await w.delivered();
-  const items = () =>
-    views.map(v => (v.data[0] as {items?: number[]} | undefined)?.items);
+  const items = () => views.map(v => v.data[0]?.items);
   await until(() => items()[0]?.length === 20 && items()[1]?.length === 20);
   assert.deepEqual(items()[0], items()[1]);
 

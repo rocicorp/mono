@@ -68,6 +68,8 @@ export const zeroLink =
     server: string;
     /** `schema.tables` of the app's Zero schema. */
     tables: Record<string, TableSchema>;
+    /** Who the tabs' tokens are for. zero-cache wants it with a token. */
+    userID?: string | undefined;
     open?: ((url: string, protocol: string) => Socket) | undefined;
     connectTimeout?: number | undefined;
     /**
@@ -80,6 +82,7 @@ export const zeroLink =
     const {
       server,
       tables,
+      userID,
       open = (url, protocol) => new WebSocket(url, protocol) as Socket,
       connectTimeout = 10_000,
       pingInterval = 5_000,
@@ -139,6 +142,9 @@ export const zeroLink =
         const url = new URL(`/sync/v${PROTOCOL_VERSION}/connect`, server);
         url.searchParams.set('clientID', clientID);
         url.searchParams.set('clientGroupID', clientGroupID);
+        if (userID !== undefined) {
+          url.searchParams.set('userID', userID);
+        }
         url.searchParams.set('baseCookie', cookie === null ? '' : String(cookie));
         url.searchParams.set('ts', String(Date.now()));
         // The hub makes no mutations of its own.
@@ -241,8 +247,14 @@ export const zeroLink =
     }
 
     function onError(body: unknown, auth: string | undefined): void {
-      const {kind, message} = body as {kind: string; message: string};
-      if (AUTH_ERRORS.has(kind)) {
+      const {kind, message, status} = body as {
+        kind: string;
+        message: string;
+        status?: number;
+      };
+      // zero-cache refuses a token itself, or passes on that the app's
+      // server did, when it called it for a push or a query.
+      if (AUTH_ERRORS.has(kind) || status === 401 || status === 403) {
         refused = {auth};
         host.needsAuth(message);
       }

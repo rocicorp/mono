@@ -1,5 +1,5 @@
 {
-  "name": "replicache-sw-prototype-zero-cache",
+  "name": "zero-sw-prototype-zero-cache",
   "private": true,
   "type": "module",
   "dependencies": {

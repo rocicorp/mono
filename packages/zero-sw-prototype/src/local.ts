@@ -12,9 +12,9 @@ export function makeHub(
   store: Store,
   options: Partial<HubOptions> = {},
 ): Hub {
-  const {server, tables} = config;
+  const {server, tables, userID} = config;
   return new Hub(new Storage(store), tables, {
-    link: zeroLink({server, tables}),
+    link: zeroLink({server, tables, userID}),
     ...options,
   });
 }
@@ -36,15 +36,20 @@ export function connectLocal<S extends Schema, M extends Mutators<S>>(
   options: Omit<TabOptions<S, M>, 'port' | 'lockName'> & {
     name: string;
     server: string;
+    userID?: string | undefined;
     /** What `kvStore.create(name)` returns today. */
     store: () => Store;
     hub?: Partial<HubOptions> | undefined;
   },
 ): Tab<S, M> {
-  const {name, server, store, schema} = options;
+  const {name, server, userID, store, schema} = options;
   let hub = hubs.get(name);
   if (!hub) {
-    hub = makeHub({name, server, tables: schema.tables}, store(), options.hub);
+    hub = makeHub(
+      {name, server, userID, tables: schema.tables},
+      store(),
+      options.hub,
+    );
     hubs.set(name, hub);
   }
   const [tabPort, hubPort] = localPorts<Up, Down>();

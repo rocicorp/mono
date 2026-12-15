@@ -39,14 +39,36 @@ export function socketPair(): [Socket, Socket] {
   return [a, b];
 }
 
+/** Where the hub's sockets go, if not to the mock server. */
+export type Server = {
+  url: string;
+  open: (url: string, protocol: string) => Socket;
+  setDown: (down: boolean) => void;
+};
+
 export class World {
   readonly backend = new MockZero(schema, mutators, rowsOf);
   readonly storeName = `zero${Math.random()}`;
   readonly tabs = new Set<AppTab>();
+  readonly #server: Server;
   storage!: Storage;
   hub!: Hub;
 
-  constructor() {
+  constructor(server?: Server) {
+    this.#server = server ?? {
+      url: 'ws://zero.test',
+      open: (url, protocol) => {
+        const [client, server] = socketPair();
+        this.backend.connect(url, protocol, server);
+        return client;
+      },
+      setDown: down => {
+        this.backend.down = down;
+        if (down) {
+          this.backend.dropAll();
+        }
+      },
+    };
     this.openHub();
   }
 
@@ -56,14 +78,11 @@ export class World {
       pushDelay: 1,
       retryDelay: 2,
       link: zeroLink({
-        server: 'ws://zero.test',
+        server: this.#server.url,
         tables: schema.tables,
-        connectTimeout: 50,
-        open: (url, protocol) => {
-          const [client, server] = socketPair();
-          this.backend.connect(url, protocol, server);
-          return client;
-        },
+        userID: 'u1',
+        connectTimeout: 2000,
+        open: this.#server.open,
       }),
     });
   }
@@ -89,10 +108,7 @@ export class World {
   }
 
   setDown(down: boolean) {
-    this.backend.down = down;
-    if (down) {
-      this.backend.dropAll();
-    }
+    this.#server.setDown(down);
   }
 
   /** Nothing is pending anywhere. */
@@ -111,8 +127,10 @@ export class World {
   }
 }
 
+const PATIENCE = 20_000;
+
 export async function until(condition: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 3000; i++) {
+  for (const start = Date.now(); Date.now() - start < PATIENCE; ) {
     if (await condition()) {
       return;
     }
@@ -122,16 +140,19 @@ export async function until(condition: () => boolean | Promise<boolean>) {
 }
 
 /** Waits until `actual()` equals `expected`, and says how it differs if not. */
-export async function eventually(actual: () => unknown, expected: unknown) {
-  for (let i = 0; i < 3000; i++) {
+export async function eventually(
+  actual: () => unknown | Promise<unknown>,
+  expected: unknown,
+) {
+  for (const start = Date.now(); Date.now() - start < PATIENCE; ) {
     try {
-      assert.deepEqual(plain(actual()), expected);
+      assert.deepEqual(plain(await actual()), expected);
       return;
     } catch {
       await sleep(1);
     }
   }
-  assert.deepEqual(plain(actual()), expected);
+  assert.deepEqual(plain(await actual()), expected);
 }
 
 /** Without the bookkeeping a view keeps on its rows under symbols. */

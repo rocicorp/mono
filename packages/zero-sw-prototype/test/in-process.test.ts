@@ -75,7 +75,7 @@ test('two clients share a hub that runs next to them', async () => {
     await sleep(1);
   }
   assert.deepEqual(backend.rows('counter'), [{id: 'c', n: 42}]);
-  assert.equal((view.data[0] as {n?: number}).n, 42);
+  assert.equal(view.data[0].n, 42);
   assert.deepEqual(a.rows('counter'), [{id: 'c', n: 42}]);
   // One hub, one connection, for both.
   assert.equal(backend.opened, 1);

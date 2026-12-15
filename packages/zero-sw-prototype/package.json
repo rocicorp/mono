@@ -6,7 +6,7 @@
     "postinstall": "ln -sfn zero-sw-prototype/node_modules ../node_modules",
     "check": "tsc",
     "test": "node --test test/zero.test.ts test/storage.test.ts test/in-process.test.ts",
-    "build": "esbuild test/browser/page.ts src/worker.ts test/browser/custom-store.ts --bundle --format=esm --outdir=test/browser/out",
+    "build": "esbuild test/browser/page.ts src/worker.ts test/browser/custom-store.ts --bundle --format=esm --outbase=. --outdir=test/browser/out",
     "test:browser": "npm run build && node test/browser.test.ts"
   },
   "devDependencies": {

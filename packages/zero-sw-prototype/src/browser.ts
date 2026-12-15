@@ -10,6 +10,7 @@ export type ConnectOptions<S extends Schema, M extends Mutators<S>> = Omit<
   name: string;
   /** For example `wss://zero.example.com`. */
   server: string;
+  userID?: string | undefined;
   /**
    * `'idb'` (the default) and `'mem'` run inside the worker. A URL is a
    * module the worker loads, exporting `create(name)`. A store object, which
@@ -27,6 +28,7 @@ export async function connect<S extends Schema, M extends Mutators<S>>(
   const config: WorkerConfig = {
     name,
     server,
+    userID: options.userID,
     tables: schema.tables,
     kvStore: kvStore instanceof URL ? {url: kvStore.href} : kvStore,
   };

@@ -12,6 +12,7 @@ import {
 import type {ClientTransaction} from '../../zql/src/mutate/custom.ts';
 import {createBuilder} from '../../zql/src/query/create-builder.ts';
 import {syncedQuery} from '../../zql/src/query/named.ts';
+import type {Query} from '../../zql/src/query/query.ts';
 import type {Row} from '../src/protocol.ts';
 
 const issue = table('issue')
@@ -101,10 +102,12 @@ export const mutators = {
 };
 export type AppMutators = typeof mutators;
 
-/** All rows of a table. */
-export const tableQuery = syncedQuery('table', undefined, (name: TableName) =>
+const allRows = syncedQuery('table', undefined, (name: TableName) =>
   zql[name as 'issue'],
 );
+/** All rows of a table. */
+export const tableQuery = <T extends TableName>(name: T) =>
+  allRows(name) as unknown as Query<T, AppSchema>;
 
 export const openIssues = syncedQuery('openIssues', undefined, () =>
   zql.issue.where('open', true).orderBy('rank', 'asc').related('comments'),

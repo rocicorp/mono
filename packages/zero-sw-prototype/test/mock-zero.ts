@@ -77,6 +77,8 @@ export class MockZero<S extends Schema> {
   /** Names of mutators that the server answers with an error. */
   readonly refuses = new Set<string>();
   readonly acked: {clientID: string; id: number}[] = [];
+  /** The highest mutation ID taken from each client, ever. */
+  readonly pushed = new Map<string, number>();
   #version = 0;
   #tail: Promise<unknown> = Promise.resolve();
 
@@ -99,6 +101,11 @@ export class MockZero<S extends Schema> {
   set(table: string, row: Row): void {
     write(this.#sources.get(table)!, this.#sources.row(table, row), row);
     this.#flushAll();
+  }
+
+  /** Like `set`, but no client hears of it until something else changes. */
+  seed(table: string, row: Row): void {
+    write(this.#sources.get(table)!, this.#sources.row(table, row), row);
   }
 
   /** `id` has the primary key. */
@@ -217,6 +224,7 @@ export class MockZero<S extends Schema> {
           }
           // Confirmed either way, as zero-cache does.
           group.lmids.set(clientID, id);
+          this.pushed.set(clientID, id);
         }
         this.#flushAll();
         break;
