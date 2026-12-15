@@ -951,6 +951,10 @@ class TransactionProcessor {
 
   processCreateIndex(create: IndexCreate) {
     const index = mapPostgresToLiteIndex(create.spec);
+    // The index can already exist if the stored upstream schema lagged behind
+    // the one this replica was synced with (e.g. after a concurrent index
+    // command gave up on the DDL lock and its holder rolled back).
+    this.#db.db.exec(`DROP INDEX IF EXISTS ${id(index.name)}`);
     createLiteIndex(this.#lc, this.#db.db, index);
 
     // indexes affect tables visibility (e.g. sync-ability is gated on

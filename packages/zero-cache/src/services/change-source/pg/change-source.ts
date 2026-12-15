@@ -1261,10 +1261,10 @@ class ChangeMaker {
         // it at the transaction boundary so that a lingering event (e.g. a
         // `CREATE TABLE` ddlStart) is not misattributed as the context for an
         // unrelated event in a later transaction. Note that this is safe for
-        // the one type of DDL event that spans multiple transactions,
-        // `CREATE INDEX CONCURRENTLY`, because that change is self declaring
-        // in the `ddlUpdate` and does not depend on the value of the preceding
-        // event.
+        // the DDL commands that span multiple transactions,
+        // `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY`, because
+        // their changes are self declaring in the `ddlUpdate` and do not
+        // depend on the value of the preceding event.
         this.#lastReplicationEvent = undefined;
         this.#populatingNewTable = undefined;
         return [

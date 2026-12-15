@@ -218,6 +218,12 @@ tables AS (SELECT json_build_object(
     LEFT JOIN pg_constraint ON pg_constraint.conindid = pc.oid
     WHERE pb.pubname IN (${literal(publications)})
       AND pg_index.indexprs IS NULL
+      -- Not an index that CREATE INDEX CONCURRENTLY is still building or
+      -- failed to build (until a REINDEX, which is reported by the next DDL
+      -- event, as Postgres before 17 fires no event triggers for it), that
+      -- DROP INDEX CONCURRENTLY is dropping, or that was created ON ONLY a
+      -- partitioned table and is not attached to all of its partitions.
+      AND pg_index.indisvalid
       AND (${includePartialIndexes} OR pg_index.indpred IS NULL)
       AND (pg_constraint.contype IS NULL OR pg_constraint.contype IN ('p', 'u'))
       AND indexed.attnames <@ pb.attnames

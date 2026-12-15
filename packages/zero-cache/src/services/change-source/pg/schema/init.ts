@@ -383,24 +383,6 @@ function getIncrementalMigrations(
       },
     },
 
-    // v41: Upgrade the DDL event functions to look up published indexes from
-    // their tables, and to find the types that the replica stores with less
-    // precision once rather than for every indexed column. This is faster on
-    // databases with many indexes. The schema they report is unchanged.
-    41: {
-      migrateSchema: async (lc, sql) => {
-        const [{publications}] = await sql<{publications: string[]}[]>`
-          SELECT publications FROM ${sql(shardConfigTable)}`;
-        await setupTriggers(
-          lc,
-          sql,
-          {...shard, publications},
-          installPartialIndexTriggers,
-        );
-        lc.info?.(`Upgraded DDL event triggers`);
-      },
-    },
-
     // v43: Store epochs as TEXT. Servers since v1.13 read either type, and
     // compare and select the column as TEXT so that their prepared statements
     // survive the change. Altering a column that is already TEXT (i.e. when
@@ -416,17 +398,51 @@ function getIncrementalMigrations(
       minSafeVersion: EPOCH_TEXT_MIN_SAFE_VERSION,
     },
 
+    // v45: Upgrade the DDL event functions
+    // - (v41) to look up published indexes from their tables, and to find the
+    //   types that the replica stores with less precision once rather than
+    //   for every indexed column. This is faster on databases with many
+    //   indexes. The schema they report is unchanged.
+    // - to emit no ddlStart for DROP INDEX, which made DROP INDEX
+    //   CONCURRENTLY fail with "must be first action in transaction", and to
+    //   report the changes of the concurrent index commands, which release
+    //   the DDL lock when they commit internally, only if they can take it
+    //   again without waiting, leaving them to the next DDL event otherwise.
+    // - to exclude invalid indexes (being built or dropped concurrently, or
+    //   whose concurrent build failed) from the published schema, and to
+    //   fire for ALTER INDEX (e.g. ATTACH PARTITION, which validates an
+    //   index created ON ONLY a partitioned table, and RENAME).
+    //
+    // (It was v41. It is numbered above v42 and v44, the versions of the
+    // conditional upgrade below in the previous release and on main before
+    // it, so that it runs for shards at any of these versions, whatever
+    // installPartialIndexTriggers is now. Re-running it is harmless as
+    // setupTriggers() is idempotent.)
+    45: {
+      migrateSchema: async (lc, sql) => {
+        const [{publications}] = await sql<{publications: string[]}[]>`
+          SELECT publications FROM ${sql(shardConfigTable)}`;
+        await setupTriggers(
+          lc,
+          sql,
+          {...shard, publications},
+          installPartialIndexTriggers,
+        );
+        lc.info?.(`Upgraded DDL event triggers`);
+      },
+    },
+
     // Note: While this is conditional, it always has to be bumped to the last
-    // version. (It was v29, v31, v33, v35, v37, v38, v39, v40, v41 and v42,
-    // and is re-run for shards at those versions when it is bumped, which is
-    // harmless as setupTriggers() is idempotent.)
+    // version. (It was v29, v31, v33, v35, v37, v38, v39, v40, v41, v42 and
+    // v44, and is re-run for shards at those versions when it is bumped, which
+    // is harmless as setupTriggers() is idempotent.)
     ...(installPartialIndexTriggers
       ? {
-          // v44: Upgrade the DDL event triggers to include partial indexes in
+          // v46: Upgrade the DDL event triggers to include partial indexes in
           // schema snapshots. Note that setupTriggers() also refreshes the
           // stored "publishedSchema" so that the change in format does not
           // manifest as a spurious schema change.
-          44: {
+          46: {
             migrateSchema: async (lc, sql) => {
               const [{publications}] = await sql<{publications: string[]}[]>`
                 SELECT publications FROM ${sql(shardConfigTable)}`;

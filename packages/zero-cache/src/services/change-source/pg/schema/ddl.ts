@@ -306,6 +306,22 @@ DECLARE
 BEGIN
   -- serialize DDL statements to compute correct schema change diffs
   PERFORM pg_advisory_xact_lock(${DDL_SERIALIZATION_LOCK});
+
+  -- DROP INDEX CONCURRENTLY refuses to run in a transaction that has been
+  -- assigned an xid, and emitting a transactional message here assigns one.
+  -- The concurrent form cannot be distinguished at ddl_command_start, so no
+  -- ddlStart is emitted for a DROP INDEX in a transaction without an xid.
+  -- Nothing is lost: the ddlUpdate emitted at ddl_command_end carries both
+  -- the previous and the current schema, and with no preceding event in the
+  -- transaction, its own tag is its context. In a transaction with an xid
+  -- (e.g. one nested in another command, or after an earlier DDL command),
+  -- the ddlStart is emitted as usual. (The advisory lock assigns no xid, so
+  -- it is still taken here.)
+  IF TG_TAG = 'DROP INDEX' AND txid_current_if_assigned() IS NULL THEN
+    PERFORM ${schema}.notice_ignore('deferred', TG_TAG, NULL);
+    RETURN;
+  END IF;
+
   PERFORM ${schema}.update_schemas('ddlStart', TG_TAG, NULL);
 END
 $$ LANGUAGE plpgsql;
@@ -320,7 +336,50 @@ DECLARE
   schema_specs JSON;
   message TEXT;
   event TEXT;
+  delay FLOAT8 := 0.001;
 BEGIN
+  -- CREATE INDEX CONCURRENTLY and DROP INDEX CONCURRENTLY commit internally
+  -- between ddl_command_start and ddl_command_end, releasing the DDL lock
+  -- taken by emit_ddl_start(), so it is taken again here, so that the change
+  -- is reported in this, the command's final transaction.
+  --
+  -- Waiting for it can deadlock with a DDL command that holds it and waits
+  -- for this one (e.g. for the table, or for the row of pg_index that this
+  -- transaction updated). So it is polled for, and given up on once its
+  -- holder is blocked, directly or through other backends, by this one. The
+  -- change is then reported by that command's events if they see it, or else
+  -- by the next DDL command's, as every event compares the stored schema with
+  -- the current one.
+  --
+  -- Note: DROP INDEX CONCURRENTLY stops enforcing a unique index before its
+  -- final transaction, and a duplicate inserted before the drop is reported
+  -- (in between, or until the DDL lock's holder or the next DDL command
+  -- reports it) reaches the replica before the index is dropped there, where
+  -- it replaces the row with the same key.
+  --
+  -- The try-lock succeeds at once when this transaction already holds it.
+  IF TG_TAG IN ('CREATE INDEX', 'DROP INDEX') THEN
+    WHILE NOT pg_try_advisory_xact_lock(${DDL_SERIALIZATION_LOCK}) LOOP
+      IF EXISTS (
+        -- The holder and, transitively, the backends blocking it. UNION
+        -- stops at a cycle.
+        WITH RECURSIVE blockers(pid) AS (
+          SELECT pid FROM pg_locks
+            WHERE locktype = 'advisory' AND granted AND objsubid = 1
+              AND (classid::int8 << 32 | objid::int8) = ${DDL_SERIALIZATION_LOCK}
+          UNION
+          SELECT blocker FROM blockers, unnest(pg_blocking_pids(blockers.pid)) blocker
+        )
+        SELECT 1 FROM blockers WHERE pid = pg_backend_pid()
+      ) THEN
+        PERFORM ${schema}.notice_ignore('deferred', TG_TAG, NULL);
+        RETURN;
+      END IF;
+      PERFORM pg_sleep(delay);
+      delay := least(delay * 2, 0.1);
+    END LOOP;
+  END IF;
+
   publications := ARRAY[${lit(publications)}];
 
   SELECT objid, object_type, object_identity 
@@ -423,6 +482,9 @@ export const TAGS = [
   'SELECT INTO',
   'ALTER TABLE',
   'CREATE INDEX',
+  // e.g. ATTACH PARTITION, which validates an index created ON ONLY a
+  // partitioned table, and RENAME.
+  'ALTER INDEX',
   'DROP TABLE',
   'DROP INDEX',
   'ALTER PUBLICATION',
