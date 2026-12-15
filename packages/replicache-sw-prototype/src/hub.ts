@@ -1,4 +1,12 @@
-import type {Down, JSONValue, Message, PatchOp, Port, Up} from './protocol.ts';
+import type {
+  Down,
+  Entry,
+  JSONValue,
+  Message,
+  PatchOp,
+  Port,
+  Up,
+} from './protocol.ts';
 import type {LogEntry, Meta, Storage} from './storage.ts';
 
 export type HubOptions = {
@@ -28,8 +36,9 @@ type TabPort = Port<Down, Up>;
  * runs in a SharedWorker, or in-process where there is only ever one "tab".
  *
  * It never runs a mutator. Its state is the last server snapshot (in storage
- * only), a cookie, and an ordered log of pending mutations. Tabs derive what
- * they show from exactly that, so all of them agree.
+ * only), a cookie, and an ordered log of pending mutations. Tabs read the
+ * rows they need from it and derive what they show from exactly that, so all
+ * of them agree.
  */
 export class Hub {
   readonly #storage: Storage;
@@ -38,6 +47,8 @@ export class Hub {
   #meta: Meta;
   #log: LogEntry[];
   #nextSeq: number;
+  /** Counts the pulls applied since this hub started. */
+  #version = 0;
 
   #tail: Promise<unknown> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -85,7 +96,7 @@ export class Hub {
             port.postMessage({
               type: 'init',
               clientGroupID: this.#meta.clientGroupID,
-              entries: await this.#storage.entries(),
+              version: this.#version,
               pending: this.#log.map(e => e.mutation),
             });
             this.#ports.add(port);
@@ -110,6 +121,21 @@ export class Hub {
         case 'pull':
           this.#schedule(0);
           break;
+        case 'read': {
+          const {id, key, prefix = ''} = data;
+          // In line with pulls, so `version` is the one the rows are from.
+          void this.#serial(async () => {
+            let entries: Entry[];
+            if (key === undefined) {
+              entries = await this.#storage.scan(prefix);
+            } else {
+              const value = await this.#storage.get(key);
+              entries = value === undefined ? [] : [[key, value]];
+            }
+            port.postMessage({type: 'rows', id, version: this.#version, entries});
+          });
+          break;
+        }
         case 'bye':
           void this.#serial(() => this.#ports.delete(port));
           break;
@@ -219,6 +245,7 @@ export class Hub {
     await this.#storage.applyPull(patch, meta, confirmed);
     this.#meta = meta;
     this.#log = this.#log.filter(e => !isConfirmed(e));
+    this.#version++;
     this.#broadcast({type: 'sync', patch, lastMutationIDChanges});
   }
 }

@@ -29,8 +29,10 @@ type Mutate<M extends Mutators> = {
   [K in keyof M]: (args: Parameters<M[K]>[1]) => ReturnType<M[K]>;
 };
 
-/** `undefined` is a tombstone: the key is deleted in this layer. */
+/** `undefined` means the key is absent in this layer. */
 type Layer = Map<string, JSONValue | undefined>;
+
+type Fetch = (request: {key: string} | {prefix: string}) => Promise<Entry[]>;
 
 type Subscription = {
   body: (tx: ReadTx) => Promise<unknown>;
@@ -41,14 +43,15 @@ type Subscription = {
   last: unknown;
 };
 
-function read(layers: readonly Layer[], key: string): JSONValue | undefined {
-  for (const layer of layers) {
-    if (layer.has(key)) {
-      return layer.get(key);
-    }
-  }
-  return undefined;
-}
+/**
+ * Thrown when rows arrive from a newer snapshot than the one the running
+ * transaction started on. The transaction is run again on the newer one.
+ */
+const RETRY = Symbol('retry');
+
+/** The tab has not read this key, so nothing it showed depends on it. */
+const UNKNOWN = Symbol('unknown');
+type Peeked = JSONValue | undefined | typeof UNKNOWN;
 
 export function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) {
@@ -74,34 +77,126 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   );
 }
 
+/**
+ * The rows of the server snapshot that this tab has read so far. A row is
+ * known because it was read by key, or because all rows with some prefix of
+ * its key were read by a scan.
+ */
+class Base {
+  readonly #rows: Layer = new Map();
+  #prefixes: string[] = [];
+  readonly #fetch: Fetch;
+
+  constructor(fetch: Fetch) {
+    this.#fetch = fetch;
+  }
+
+  #covered(keyOrPrefix: string): boolean {
+    return this.#prefixes.some(prefix => keyOrPrefix.startsWith(prefix));
+  }
+
+  peek(key: string): Peeked {
+    if (this.#rows.has(key)) {
+      return this.#rows.get(key);
+    }
+    return this.#covered(key) ? undefined : UNKNOWN;
+  }
+
+  async get(key: string): Promise<JSONValue | undefined> {
+    const known = this.peek(key);
+    if (known !== UNKNOWN) {
+      return known;
+    }
+    const [entry] = await this.#fetch({key});
+    this.#rows.set(key, entry?.[1]);
+    return entry?.[1];
+  }
+
+  /** Makes all rows with `prefix` known. */
+  async load(prefix: string): Promise<void> {
+    if (this.#covered(prefix)) {
+      return;
+    }
+    for (const [key, value] of await this.#fetch({prefix})) {
+      this.#rows.set(key, value);
+    }
+    this.#prefixes = this.#prefixes.filter(p => !p.startsWith(prefix));
+    this.#prefixes.push(prefix);
+  }
+
+  keys(): Iterable<string> {
+    return this.#rows.keys();
+  }
+
+  /** A change to a row this tab does not know is dropped. */
+  apply(op: PatchOp): void {
+    if (op.op === 'clear') {
+      this.#rows.clear();
+      this.#prefixes = [''];
+    } else if (this.#covered(op.key)) {
+      if (op.op === 'put') {
+        this.#rows.set(op.key, op.value);
+      } else {
+        this.#rows.delete(op.key);
+      }
+    } else if (this.#rows.has(op.key)) {
+      this.#rows.set(op.key, op.op === 'put' ? op.value : undefined);
+    }
+  }
+}
+
+function peek(overlay: Layer, base: Base, key: string): Peeked {
+  return overlay.has(key) ? overlay.get(key) : base.peek(key);
+}
+
 /** Buffers writes and records what was read, for subscriptions. */
 class Tx implements WriteTx {
   readonly clientID: string;
   readonly keys = new Set<string>();
   readonly prefixes: string[] = [];
   readonly writes: Layer = new Map();
-  readonly #layers: Layer[];
+  /** Set if a read hit a newer snapshot, even if the caller caught that. */
+  retry = false;
+  readonly #overlay: Layer;
+  readonly #base: Base;
 
-  constructor(clientID: string, layers: Layer[]) {
+  constructor(clientID: string, overlay: Layer, base: Base) {
     this.clientID = clientID;
-    this.#layers = [this.writes, ...layers];
+    this.#overlay = overlay;
+    this.#base = base;
   }
 
-  get(key: string) {
+  async #fromBase<R>(read: Promise<R>): Promise<R> {
+    try {
+      return await read;
+    } catch (e) {
+      this.retry ||= e === RETRY;
+      throw e;
+    }
+  }
+
+  async get(key: string) {
     this.keys.add(key);
-    return Promise.resolve(read(this.#layers, key));
+    for (const layer of [this.writes, this.#overlay]) {
+      if (layer.has(key)) {
+        return layer.get(key);
+      }
+    }
+    return this.#fromBase(this.#base.get(key));
   }
 
   async has(key: string) {
     return (await this.get(key)) !== undefined;
   }
 
-  // A real implementation keeps Replicache's in-memory B+tree. This is O(n).
-  scan({prefix = ''} = {}) {
+  // A real implementation keeps the known rows in a sorted structure. This
+  // walks all of them, but no longer all of the data.
+  async scan({prefix = ''} = {}) {
     this.prefixes.push(prefix);
+    await this.#fromBase(this.#base.load(prefix));
     const keys = new Set<string>();
-    for (const layer of this.#layers) {
-      for (const key of layer.keys()) {
+    for (const source of [this.writes, this.#overlay, this.#base]) {
+      for (const key of source.keys()) {
         if (key.startsWith(prefix)) {
           keys.add(key);
         }
@@ -109,12 +204,14 @@ class Tx implements WriteTx {
     }
     const entries: Entry[] = [];
     for (const key of [...keys].sort()) {
-      const value = read(this.#layers, key);
-      if (value !== undefined) {
+      const value = this.writes.has(key)
+        ? this.writes.get(key)
+        : peek(this.#overlay, this.#base, key);
+      if (value !== undefined && value !== UNKNOWN) {
         entries.push([key, value]);
       }
     }
-    return Promise.resolve(entries);
+    return entries;
   }
 
   set(key: string, value: JSONValue) {
@@ -129,10 +226,14 @@ class Tx implements WriteTx {
   }
 }
 
+const same = (a: Mutation, b: Mutation | undefined) =>
+  a.clientID === b?.clientID && a.id === b.id;
+
 /**
- * The tab side. It holds the server snapshot in memory and, layered on top,
- * the writes of every pending mutation: first the ones the hub has ordered,
- * then this tab's own that the hub has not acknowledged yet.
+ * The tab side. It reads rows of the server snapshot from the hub as it
+ * needs them and keeps them. Layered on top is an overlay with the writes of
+ * every pending mutation: first the ones the hub has ordered, then this
+ * tab's own that the hub has not acknowledged yet.
  */
 export class Rep<M extends Mutators> {
   readonly clientID: string = crypto.randomUUID();
@@ -142,11 +243,24 @@ export class Rep<M extends Mutators> {
   readonly #port: Port<Up, Down>;
   readonly #mutators: M;
   readonly #subscriptions = new Set<Subscription>();
-  #base = new Map<string, JSONValue>();
+  readonly #base = new Base(request => this.#fetch(request));
+  /** How many pulls the base reflects, counted the way the hub counts. */
+  #version = 0;
   #overlay: Layer = new Map();
+  /** The mutations the overlay holds the writes of. None before `init`. */
+  #replayed: Mutation[] | undefined;
   #acked: Mutation[] = [];
   #unacked: Mutation[] = [];
   #lastMutationID = 0;
+
+  /** Hub messages not applied yet. */
+  readonly #inbox: Down[] = [];
+  readonly #reads = new Map<number, PromiseWithResolvers<Entry[]>>();
+  #lastReadID = 0;
+  /** What keys held before the changes being applied, to find what changed. */
+  readonly #before = new Map<string, Peeked>();
+  /** Changed keys that subscriptions have not been told about yet. */
+  readonly #changed = new Set<string>();
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(options: {
@@ -160,8 +274,21 @@ export class Rep<M extends Mutators> {
 
     const {promise, resolve} = Promise.withResolvers<void>();
     this.ready = promise;
-    port.onmessage = ({data}: Message<Down>) =>
-      void this.#serial(() => this.#receive(data)).then(resolve);
+    port.onmessage = ({data}: Message<Down>) => {
+      if (data.type === 'rows') {
+        // Not queued: the transaction waiting for it holds the queue.
+        const read = this.#reads.get(data.id);
+        this.#reads.delete(data.id);
+        if (data.version === this.#version) {
+          read?.resolve(data.entries);
+        } else {
+          read?.reject(RETRY);
+        }
+        return;
+      }
+      this.#inbox.push(data);
+      void this.#run(() => Promise.resolve()).then(resolve);
+    };
     port.postMessage({type: 'hello', lockName});
 
     const mutate: Record<string, (args: JSONValue) => Promise<unknown>> = {};
@@ -183,7 +310,7 @@ export class Rep<M extends Mutators> {
 
   async query<R>(body: (tx: ReadTx) => Promise<R>): Promise<R> {
     await this.ready;
-    return this.#serial(() => body(this.#tx(this.clientID)));
+    return this.#run(async () => (await this.#read(body)).value);
   }
 
   subscribe<R>(
@@ -200,7 +327,7 @@ export class Rep<M extends Mutators> {
     };
     this.#subscriptions.add(subscription);
     void this.ready.then(() =>
-      this.#serial(() => this.#runSubscription(subscription)),
+      this.#run(() => this.#runSubscription(subscription)),
     );
     return () => this.#subscriptions.delete(subscription);
   }
@@ -214,156 +341,226 @@ export class Rep<M extends Mutators> {
     this.#port.close();
   }
 
-  /** Transactions and hub messages run one at a time, in arrival order. */
-  #serial<R>(fn: () => R | Promise<R>): Promise<R> {
-    const run = this.#tail.then(fn);
+  #fetch(request: {key: string} | {prefix: string}): Promise<Entry[]> {
+    const id = ++this.#lastReadID;
+    const read = Promise.withResolvers<Entry[]>();
+    this.#reads.set(id, read);
+    this.#port.postMessage({type: 'read', id, ...request});
+    return read.promise;
+  }
+
+  /**
+   * Runs `once` on up-to-date state, with nothing else running, then tells
+   * subscriptions what changed.
+   */
+  #run<R>(once: () => Promise<R>): Promise<R> {
+    const run = this.#tail.then(async () => {
+      try {
+        return await this.#upToDate(once);
+      } finally {
+        await this.#notify();
+      }
+    });
     this.#tail = run.catch(() => {});
     return run;
   }
 
-  #tx(clientID: string, overlay = this.#overlay): Tx {
-    return new Tx(clientID, [overlay, this.#base]);
-  }
-
-  async #mutate(name: string, args: JSONValue): Promise<unknown> {
-    await this.ready;
-    return this.#serial(async () => {
-      const mutation: Mutation = {
-        clientID: this.clientID,
-        id: this.#lastMutationID + 1,
-        name,
-        args,
-        timestamp: Date.now(),
-      };
-      const {result, changed} = await this.#run(mutation, this.#overlay, true);
-      this.#lastMutationID++;
-      this.#unacked.push(mutation);
-      this.#port.postMessage({type: 'mutate', mutation});
-      await this.#fire(changed);
-      return result;
-    });
-  }
-
-  async #receive(message: Down): Promise<void> {
-    switch (message.type) {
-      case 'init':
-        this.#base = new Map(message.entries);
-        this.#acked = message.pending;
-        return this.#rebuild([]);
-
-      case 'mutation': {
-        const {mutation} = message;
-        this.#acked.push(mutation);
-        if (mutation.clientID === this.clientID) {
-          // Ours, now at the end of the ordered log, where we already had it.
-          this.#unacked.shift();
-          return;
+  async #upToDate<R>(once: () => Promise<R>): Promise<R> {
+    for (;;) {
+      await this.#catchUp();
+      try {
+        return await once();
+      } catch (e) {
+        if (e !== RETRY) {
+          throw e;
         }
-        if (this.#unacked.length > 0) {
-          // It goes before ours, so ours have to run again on top of it.
-          return this.#rebuild([]);
-        }
-        const {changed} = await this.#run(mutation, this.#overlay);
-        return this.#fire(changed);
-      }
-
-      case 'sync': {
-        const {lastMutationIDChanges} = message;
-        this.#acked = this.#acked.filter(
-          m => m.id > (lastMutationIDChanges[m.clientID] ?? 0),
-        );
-        return this.#rebuild(message.patch);
       }
     }
   }
 
+  async #read<R>(body: (tx: ReadTx) => Promise<R>): Promise<{tx: Tx; value: R}> {
+    const tx = new Tx(this.clientID, this.#overlay, this.#base);
+    try {
+      return {tx, value: await body(tx)};
+    } finally {
+      if (tx.retry) {
+        // oxlint-disable-next-line no-unsafe-finally
+        throw RETRY;
+      }
+    }
+  }
+
+  #mutate(name: string, args: JSONValue): Promise<unknown> {
+    return this.ready.then(() =>
+      this.#run(async () => {
+        const mutation: Mutation = {
+          clientID: this.clientID,
+          id: this.#lastMutationID + 1,
+          name,
+          args,
+          timestamp: Date.now(),
+        };
+        const result = await this.#apply(mutation, this.#overlay, true);
+        this.#lastMutationID++;
+        this.#unacked.push(mutation);
+        this.#replayed!.push(mutation);
+        this.#port.postMessage({type: 'mutate', mutation});
+        return result;
+      }),
+    );
+  }
+
+  /** Applies queued hub messages to everything but the overlay. */
+  #drain(): void {
+    for (const message of this.#inbox.splice(0)) {
+      switch (message.type) {
+        case 'init':
+          this.#version = message.version;
+          this.#acked = message.pending;
+          break;
+
+        case 'mutation':
+          this.#acked.push(message.mutation);
+          if (message.mutation.clientID === this.clientID) {
+            // Ours, now at the end of the ordered log, where we had it.
+            this.#unacked.shift();
+          }
+          break;
+
+        case 'sync': {
+          const {lastMutationIDChanges, patch} = message;
+          for (const op of patch) {
+            const keys = op.op === 'clear' ? [...this.#base.keys()] : [op.key];
+            keys.forEach(key => this.#note(key));
+            this.#base.apply(op);
+          }
+          this.#acked = this.#acked.filter(
+            m => m.id > (lastMutationIDChanges[m.clientID] ?? 0),
+          );
+          this.#version++;
+          // The overlay was computed on the previous snapshot.
+          this.#replayed = undefined;
+          break;
+        }
+
+        case 'rows':
+          break;
+      }
+    }
+  }
+
+  /** Remembers what `key` holds now, before it changes. */
+  #note(key: string): void {
+    if (!this.#before.has(key)) {
+      this.#before.set(key, peek(this.#overlay, this.#base, key));
+    }
+  }
+
+  /**
+   * Makes the overlay hold the writes of all pending mutations, in order, on
+   * the current snapshot. If the overlay already holds a leading part of
+   * them, only the rest run. Otherwise all are replayed into a fresh overlay:
+   * that is the rebase, and its cost follows the number of pending
+   * mutations, not the size of the data.
+   */
+  async #catchUp(): Promise<void> {
+    if (this.#inbox.length === 0) {
+      return;
+    }
+    for (;;) {
+      this.#drain();
+      const pending = [...this.#acked, ...this.#unacked];
+      const replayed = this.#replayed;
+      try {
+        if (replayed?.every((m, i) => same(m, pending[i]))) {
+          for (const mutation of pending.slice(replayed.length)) {
+            await this.#apply(mutation, this.#overlay);
+            replayed.push(mutation);
+          }
+        } else {
+          const overlay: Layer = new Map();
+          for (const mutation of pending) {
+            await this.#apply(mutation, overlay);
+          }
+          this.#overlay.forEach((_, key) => this.#note(key));
+          const old = this.#overlay;
+          overlay.forEach((_, key) => {
+            if (!this.#before.has(key)) {
+              this.#before.set(key, peek(old, this.#base, key));
+            }
+          });
+          this.#overlay = overlay;
+          this.#replayed = pending;
+        }
+        break;
+      } catch (e) {
+        if (e !== RETRY) {
+          throw e;
+        }
+      }
+    }
+
+    for (const [key, before] of this.#before) {
+      // A key nobody had read cannot have been shown to anybody.
+      if (before !== UNKNOWN) {
+        const after = peek(this.#overlay, this.#base, key);
+        if (after === UNKNOWN || !deepEqual(before, after)) {
+          this.#changed.add(key);
+        }
+      }
+    }
+    this.#before.clear();
+  }
+
   /**
    * Runs a mutator against `overlay` and, if it does not throw, moves its
-   * writes there. Returns the keys whose value changed.
+   * writes there.
    */
-  async #run(
+  async #apply(
     mutation: Mutation,
     overlay: Layer,
     rethrow = false,
-  ): Promise<{result?: unknown; changed: string[]}> {
-    const tx = this.#tx(mutation.clientID, overlay);
+  ): Promise<unknown> {
+    const tx = new Tx(mutation.clientID, overlay, this.#base);
     let result;
     try {
       result = await this.#mutators[mutation.name](tx, mutation.args);
     } catch (e) {
+      if (tx.retry) {
+        throw RETRY;
+      }
       if (rethrow) {
         throw e;
       }
       // As in Replicache, a mutation that throws on replay has no effect.
       console.error('replaying', mutation, e);
-      return {changed: []};
+      return undefined;
     }
-    const changed: string[] = [];
+    if (tx.retry) {
+      throw RETRY;
+    }
     for (const [key, value] of tx.writes) {
-      if (!deepEqual(read([overlay, this.#base], key), value)) {
-        changed.push(key);
+      // Only matters when `overlay` is the live one. Harmless otherwise.
+      const before = peek(overlay, this.#base, key);
+      if (before !== UNKNOWN && !deepEqual(before, value)) {
+        this.#changed.add(key);
       }
       overlay.set(key, value);
     }
-    return {result, changed};
+    return result;
   }
 
-  /**
-   * The rebase: applies a server patch to the snapshot, then replays every
-   * pending mutation into a fresh overlay. Its cost follows the number of
-   * pending mutations and the size of the patch, not the size of the data.
-   */
-  async #rebuild(patch: PatchOp[]): Promise<void> {
-    const before = new Map<string, JSONValue | undefined>();
-    const note = (key: string) => {
-      if (!before.has(key)) {
-        before.set(key, read([this.#overlay, this.#base], key));
-      }
-    };
-    this.#overlay.forEach((_, key) => note(key));
-
-    for (const op of patch) {
-      if (op.op === 'clear') {
-        this.#base.forEach((_, key) => note(key));
-        this.#base.clear();
-      } else {
-        note(op.key);
-        if (op.op === 'put') {
-          this.#base.set(op.key, op.value);
-        } else {
-          this.#base.delete(op.key);
+  async #notify(): Promise<void> {
+    while (this.#changed.size > 0) {
+      const changed = [...this.#changed];
+      this.#changed.clear();
+      for (const subscription of this.#subscriptions) {
+        const {keys, prefixes, ran} = subscription;
+        const affected = (key: string) =>
+          keys.has(key) || prefixes.some(prefix => key.startsWith(prefix));
+        if (ran && changed.some(affected)) {
+          await this.#upToDate(() => this.#runSubscription(subscription));
         }
-      }
-    }
-
-    const overlay: Layer = new Map();
-    for (const mutation of [...this.#acked, ...this.#unacked]) {
-      await this.#run(mutation, overlay);
-    }
-    // A key only the new overlay touches had its snapshot value before.
-    overlay.forEach((_, key) => {
-      if (!before.has(key)) {
-        before.set(key, this.#base.get(key));
-      }
-    });
-    this.#overlay = overlay;
-
-    const changed: string[] = [];
-    for (const [key, value] of before) {
-      if (!deepEqual(value, read([overlay, this.#base], key))) {
-        changed.push(key);
-      }
-    }
-    return this.#fire(changed);
-  }
-
-  async #fire(changed: string[]): Promise<void> {
-    for (const subscription of this.#subscriptions) {
-      const {keys, prefixes, ran} = subscription;
-      const affected = (key: string) =>
-        keys.has(key) || prefixes.some(prefix => key.startsWith(prefix));
-      if (ran && changed.some(affected)) {
-        await this.#runSubscription(subscription);
       }
     }
   }
@@ -373,8 +570,7 @@ export class Rep<M extends Mutators> {
       return;
     }
     try {
-      const tx = this.#tx(this.clientID);
-      const value = await subscription.body(tx);
+      const {tx, value} = await this.#read(subscription.body);
       subscription.keys = tx.keys;
       subscription.prefixes = tx.prefixes;
       if (!subscription.ran || !deepEqual(value, subscription.last)) {
@@ -383,6 +579,9 @@ export class Rep<M extends Mutators> {
         subscription.onData(value as never);
       }
     } catch (e) {
+      if (e === RETRY) {
+        throw e;
+      }
       console.error('subscription', e);
     }
   }

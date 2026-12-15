@@ -18,6 +18,12 @@ export const mutators = {
     await tx.set(key, value);
   },
 
+  async putAll(tx, entries: Record<string, JSONValue>) {
+    for (const [key, value] of Object.entries(entries)) {
+      await tx.set(key, value);
+    }
+  },
+
   async del(tx, {key}: {key: string}) {
     await tx.del(key);
   },

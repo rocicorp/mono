@@ -27,12 +27,20 @@ export type Up =
   | {type: 'hello'; lockName?: string | undefined}
   | {type: 'mutate'; mutation: Mutation}
   | {type: 'pull'}
-  | {type: 'bye'};
+  | {type: 'bye'}
+  /** Asks for one row by `key`, or else for all rows with `prefix`. */
+  | {type: 'read'; id: number; key?: string; prefix?: string};
 
 /** Hub -> tab. A port delivers these in the hub's canonical order. */
 export type Down =
-  | {type: 'init'; clientGroupID: string; entries: Entry[]; pending: Mutation[]}
+  | {type: 'init'; clientGroupID: string; version: number; pending: Mutation[]}
+  /**
+   * The answer to a `read`. It is not ordered with the other messages by the
+   * tab, so it says which `version` of the snapshot it was read from.
+   */
+  | {type: 'rows'; id: number; version: number; entries: Entry[]}
   | {type: 'mutation'; mutation: Mutation}
+  /** The snapshot moved to the next version. */
   | {
       type: 'sync';
       patch: PatchOp[];

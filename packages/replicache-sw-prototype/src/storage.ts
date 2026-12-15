@@ -10,7 +10,9 @@ export type LogEntry = {seq: number; mutation: Mutation};
 export interface Storage {
   load(): Promise<{meta: Meta | undefined; log: LogEntry[]}>;
   setMeta(meta: Meta): Promise<void>;
-  entries(): Promise<Entry[]>;
+  get(key: string): Promise<JSONValue | undefined>;
+  /** In key order. */
+  scan(prefix: string): Promise<Entry[]>;
   append(entry: LogEntry): Promise<void>;
   /** One atomic step: patch the snapshot, move the cookie, drop confirmed mutations. */
   applyPull(patch: PatchOp[], meta: Meta, confirmed: number[]): Promise<void>;
@@ -31,8 +33,13 @@ export class MemStorage implements Storage {
     return Promise.resolve();
   }
 
-  entries() {
-    return Promise.resolve([...this.#data]);
+  get(key: string) {
+    return Promise.resolve(this.#data.get(key));
+  }
+
+  scan(prefix: string) {
+    const entries = [...this.#data].filter(([key]) => key.startsWith(prefix));
+    return Promise.resolve(entries.sort(([a], [b]) => (a < b ? -1 : 1)));
   }
 
   append({seq, mutation}: LogEntry) {
@@ -109,11 +116,18 @@ export class IDBStorage implements Storage {
     return done(tx);
   }
 
-  async entries() {
+  get(key: string) {
     const store = this.#db.transaction(DATA).objectStore(DATA);
+    return result<JSONValue | undefined>(store.get(key));
+  }
+
+  async scan(prefix: string) {
+    const store = this.#db.transaction(DATA).objectStore(DATA);
+    // IndexedDB orders string keys by UTF-16 code unit, as `<` does in JS.
+    const range = IDBKeyRange.bound(prefix, prefix + '\uffff', false, true);
     const [keys, values] = await Promise.all([
-      result(store.getAllKeys()),
-      result<JSONValue[]>(store.getAll()),
+      result(store.getAllKeys(range)),
+      result<JSONValue[]>(store.getAll(range)),
     ]);
     return keys.map((key, i): Entry => [key as string, values[i]]);
   }

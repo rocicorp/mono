@@ -17,10 +17,27 @@ import {
 
 type Tab = Rep<typeof mutators>;
 
+class CountingStorage extends MemStorage {
+  gets = 0;
+  scans = 0;
+
+  override get(key: string) {
+    this.gets++;
+    return super.get(key);
+  }
+
+  override scan(prefix: string) {
+    this.scans++;
+    return super.scan(prefix);
+  }
+}
+
 /** One browser profile: a backend, storage, a hub and any number of tabs. */
 class World {
   readonly backend = new Backend();
-  readonly storage = new MemStorage();
+  readonly storage = new CountingStorage();
+  /** The last value each tab's subscriptions delivered. */
+  readonly shown = new Map<Tab, {k?: Entry[]; list?: JSONValue}>();
   readonly tabs = new Set<Tab>();
   online = true;
   delay = () => 0;
@@ -63,6 +80,10 @@ class World {
     this.hub.connect(port1);
     const tab = new Rep({port: port2, mutators});
     this.tabs.add(tab);
+    const shown: {k?: Entry[]; list?: JSONValue} = {};
+    this.shown.set(tab, shown);
+    tab.subscribe(tx => tx.scan({prefix: 'k'}), v => (shown.k = v));
+    tab.subscribe(tx => tx.get('list'), v => (shown.list = v ?? null));
     return tab;
   }
 
@@ -250,6 +271,103 @@ test('requests do not grow with the number of tabs', async () => {
   assert.equal(w.backend.pulls - pulls, 1);
 });
 
+/** Another device: changes the server without going through our hub. */
+function elsewhere(w: World, id: number, entries: Record<string, JSONValue>) {
+  return w.backend.push({
+    clientGroupID: 'elsewhere',
+    mutations: [
+      {clientID: 'elsewhere', id, name: 'putAll', args: entries, timestamp: 0},
+    ],
+  });
+}
+
+test('a tab reads only the rows it asks for', async () => {
+  const w = await setup();
+  const entries: Record<string, JSONValue> = {};
+  for (let i = 0; i < 1000; i++) {
+    entries[`row/${i}`] = i;
+  }
+  await elsewhere(w, 1, entries);
+  await elsewhere(w, 2, {'other/1': 'x', 'other/2': 'y'});
+  const a = w.openTab();
+  a.pull();
+  await until(async () => (await w.storage.scan('')).length === 1002);
+  w.killHub();
+  await w.openHub();
+  w.storage.gets = w.storage.scans = 0;
+
+  const b = w.openTab();
+  assert.equal(await get(b, 'row/7'), 7);
+  assert.equal(await get(b, 'row/7'), 7);
+  assert.equal(await get(b, 'row/nope'), undefined);
+  assert.equal(await get(b, 'row/nope'), undefined);
+  const others = () => b.query(tx => tx.scan({prefix: 'other/'}));
+  assert.deepEqual(await others(), [
+    ['other/1', 'x'],
+    ['other/2', 'y'],
+  ]);
+  assert.equal(await get(b, 'other/1'), 'x');
+  assert.equal(await get(b, 'other/3'), undefined);
+  // 'list' is read by the subscription every test tab has, 'k' is scanned.
+  assert.deepEqual([w.storage.gets, w.storage.scans], [3, 2]);
+
+  // Changes to rows it knows arrive with the pull, without reading again.
+  await elsewhere(w, 3, {'row/7': 'seven', 'other/3': 'z', 'row/8': 'unread'});
+  b.pull();
+  await until(async () => (await get(b, 'row/7')) === 'seven');
+  assert.equal((await others()).length, 3);
+  assert.deepEqual([w.storage.gets, w.storage.scans], [3, 2]);
+  assert.equal(await get(b, 'row/8'), 'unread');
+  assert.equal(w.storage.gets, 4);
+});
+
+test('a key written without being read still notifies when the server differs', async () => {
+  const w = await setup();
+  const a = w.openTab();
+  await a.ready;
+  w.online = false;
+  await a.mutate.put({key: 'z', value: 1});
+  const seen: unknown[] = [];
+  // Served from the pending write. The tab never asks the hub for 'z'.
+  a.subscribe(tx => tx.get('z'), v => seen.push(v));
+  await until(() => seen.length === 1);
+
+  // Another device overwrites it after our push lands, before our pull.
+  w.delay = () => 20;
+  w.online = true;
+  await until(() => w.backend.rows.get('z')?.value === 1);
+  await elsewhere(w, 1, {z: 5});
+  await w.settled();
+  await until(() => seen.length === 2);
+  assert.deepEqual(seen, [1, 5]);
+});
+
+test('a transaction never sees two snapshots', async () => {
+  const w = await setup();
+  const a = w.openTab();
+  await a.ready;
+  let mixed = 0;
+  let sawNew = 0;
+  for (let i = 0; i < 150; i++) {
+    // Both keys change in one server transaction, while the query is
+    // between its two reads, neither of which the tab has cached.
+    const query = a.query(async tx => {
+      const x = await tx.get(`x${i}`);
+      await sleep(i % 3);
+      const y = await tx.get(`y${i}`);
+      return [x, y];
+    });
+    await elsewhere(w, i + 1, {[`x${i}`]: i, [`y${i}`]: i});
+    a.pull();
+    const [x, y] = await query;
+    mixed += x === y ? 0 : 1;
+    sawNew += y === i ? 1 : 0;
+  }
+  assert.equal(mixed, 0);
+  // Otherwise this test shows nothing.
+  assert.ok(sawNew > 10, `only ${sawNew} queries saw the new snapshot`);
+});
+
 function random(seed: number) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -290,8 +408,11 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
         work.push(tab.mutate.append({key: 'list', item: step}));
       } else if (r < 0.7) {
         work.push(tab.mutate.put({key, value: step}));
-      } else if (r < 0.78) {
+      } else if (r < 0.76) {
         work.push(tab.mutate.del({key}));
+      } else if (r < 0.81) {
+        work.push(tab.query(tx => tx.get(key)));
+        work.push(tab.query(tx => tx.scan({prefix: 'k1'})));
       } else if (r < 0.84) {
         w.openTab();
       } else if (r < 0.88 && w.tabs.size > 1) {
@@ -324,11 +445,17 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
       items,
     );
     for (const tab of w.tabs) {
+      // What subscriptions last delivered, before anything reads it all.
+      assert.deepEqual(
+        w.shown.get(tab)!.k,
+        server.filter(([key]) => key.startsWith('k')),
+      );
+      assert.deepEqual(w.shown.get(tab)!.list, state.get('list') ?? null);
       assert.deepEqual(await all(tab), server);
     }
     assert.deepEqual((await w.storage.load()).log, []);
     assert.deepEqual(
-      (await w.storage.entries()).sort(([a], [b]) => (a < b ? -1 : 1)),
+      await w.storage.scan(''),
       server,
     );
   });
