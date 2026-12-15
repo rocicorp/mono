@@ -116,7 +116,7 @@ export class Storage {
     meta: Meta,
     confirmed: number[],
   ): Promise<void> {
-    const lastClear = patch.findLastIndex(op => op.op === 'clear');
+    const lastClear = patch.map(op => op.op).lastIndexOf('clear');
     const cleared = lastClear !== -1;
     const directory = cleared ? [{first: '', id: 0}] : this.#directory;
     let nextPageID = this.#nextPageID;
@@ -194,7 +194,7 @@ export class Storage {
         parts.push([]);
         size = 0;
       }
-      parts.at(-1)!.push(entry);
+      parts[parts.length - 1].push(entry);
       size += entrySize;
     }
     return parts;

@@ -13,7 +13,13 @@ import {
 } from '../../shared/src/test-data.ts';
 import {connect} from '../src/browser.ts';
 import {IDBStore} from '../../replicache/src/kv/idb-store.ts';
-import {Storage, type JSONValue, type WriteTx} from '../src/mod.ts';
+import {
+  httpPuller,
+  httpPusher,
+  Storage,
+  type JSONValue,
+  type WriteTx,
+} from '../src/mod.ts';
 
 type Times = Record<string, number>;
 
@@ -46,8 +52,9 @@ const replicache = (name: string, pullURL?: string) =>
 const prototype = (name: string) =>
   connect(
     new URL('../src/worker.js', import.meta.url),
-    {name, pushURL: '/push', pullURL: '/pull', pullInterval: null},
+    {name, pullInterval: null},
     mutators,
+    {pusher: httpPusher('/push'), puller: httpPuller('/pull')},
   );
 
 type Rep = {
@@ -260,15 +267,4 @@ async function pull(
   return {visible: visible - start, durable: now() - start};
 }
 
-async function split(name: string) {
-  const t0 = now();
-  const rep = await prototype(name);
-  const t1 = now();
-  await rep.query(() => Promise.resolve());
-  const t2 = now();
-  await rep.query(tx => read100(tx as unknown as Tx, 100000));
-  const t3 = now();
-  await rep.query(tx => read100(tx as unknown as Tx, 100000));
-  return {connect: t1 - t0, ready: t2 - t1, read100: t3 - t2, again: now() - t3};
-}
-Object.assign(window, {bench: {seed, startup, rebase, crossTab, pull, split, seedPrototype}});
+Object.assign(window, {bench: {seed, startup, rebase, crossTab, pull}});

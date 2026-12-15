@@ -1,13 +1,20 @@
-import type {
-  Down,
-  Entry,
-  JSONValue,
-  Message,
-  Mutation,
-  PatchOp,
-  Port,
-  Up,
+import {deepEqual as jsonDeepEqual} from '../../shared/src/json.ts';
+import {resolver, type Resolver} from '../../shared/src/resolver.ts';
+import {
+  randomID,
+  type Down,
+  type Entry,
+  type JSONValue,
+  type Message,
+  type Mutation,
+  type PatchOp,
+  type Port,
+  type Puller,
+  type Pusher,
+  type Up,
 } from './protocol.ts';
+
+const deepEqual = jsonDeepEqual as (a: unknown, b: unknown) => boolean;
 
 export interface ReadTx {
   readonly clientID: string;
@@ -52,30 +59,6 @@ const RETRY = Symbol('retry');
 /** The tab has not read this key, so nothing it showed depends on it. */
 const UNKNOWN = Symbol('unknown');
 type Peeked = JSONValue | undefined | typeof UNKNOWN;
-
-export function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) {
-    return true;
-  }
-  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) {
-    return false;
-  }
-  if (Array.isArray(a) !== Array.isArray(b)) {
-    return false;
-  }
-  const aKeys = Object.keys(a);
-  return (
-    aKeys.length === Object.keys(b).length &&
-    aKeys.every(
-      k =>
-        Object.hasOwn(b, k) &&
-        deepEqual(
-          (a as Record<string, unknown>)[k],
-          (b as Record<string, unknown>)[k],
-        ),
-    )
-  );
-}
 
 /**
  * The rows of the server snapshot that this tab has read so far. A row is
@@ -236,7 +219,7 @@ const same = (a: Mutation, b: Mutation | undefined) =>
  * tab's own that the hub has not acknowledged yet.
  */
 export class Rep<M extends Mutators> {
-  readonly clientID: string = crypto.randomUUID();
+  readonly clientID: string = randomID();
   readonly ready: Promise<void>;
   readonly mutate: Mutate<M>;
 
@@ -255,7 +238,7 @@ export class Rep<M extends Mutators> {
 
   /** Hub messages not applied yet. */
   readonly #inbox: Down[] = [];
-  readonly #reads = new Map<number, PromiseWithResolvers<Entry[]>>();
+  readonly #reads = new Map<number, Resolver<Entry[]>>();
   #lastReadID = 0;
   /** What keys held before the changes being applied, to find what changed. */
   readonly #before = new Map<string, Peeked>();
@@ -266,13 +249,16 @@ export class Rep<M extends Mutators> {
   constructor(options: {
     port: Port<Up, Down>;
     mutators: M;
+    /** Called when the hub picks this tab to talk to the server. */
+    pusher: Pusher;
+    puller: Puller;
     lockName?: string | undefined;
   }) {
-    const {port, mutators, lockName} = options;
+    const {port, mutators, pusher, puller, lockName} = options;
     this.#port = port;
     this.#mutators = mutators;
 
-    const {promise, resolve} = Promise.withResolvers<void>();
+    const {promise, resolve} = resolver<void>();
     this.ready = promise;
     port.onmessage = ({data}: Message<Down>) => {
       if (data.type === 'rows') {
@@ -284,6 +270,14 @@ export class Rep<M extends Mutators> {
         } else {
           read?.reject(RETRY);
         }
+        return;
+      }
+      if (data.type === 'request') {
+        const {id, push, pull} = data;
+        (push ? pusher(push).then(() => undefined) : puller(pull!)).then(
+          result => port.postMessage({type: 'response', id, result}),
+          e => port.postMessage({type: 'response', id, error: String(e)}),
+        );
         return;
       }
       this.#inbox.push(data);
@@ -336,6 +330,11 @@ export class Rep<M extends Mutators> {
     this.#port.postMessage({type: 'pull'});
   }
 
+  /** Tells the hub the user is looking at this tab. */
+  active(): void {
+    this.#port.postMessage({type: 'active'});
+  }
+
   close(): void {
     this.#port.postMessage({type: 'bye'});
     this.#port.close();
@@ -343,7 +342,7 @@ export class Rep<M extends Mutators> {
 
   #fetch(request: {key: string} | {prefix: string}): Promise<Entry[]> {
     const id = ++this.#lastReadID;
-    const read = Promise.withResolvers<Entry[]>();
+    const read = resolver<Entry[]>();
     this.#reads.set(id, read);
     this.#port.postMessage({type: 'read', id, ...request});
     return read.promise;
@@ -444,6 +443,7 @@ export class Rep<M extends Mutators> {
         }
 
         case 'rows':
+        case 'request':
           break;
       }
     }

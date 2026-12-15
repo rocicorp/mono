@@ -1,5 +1,5 @@
 import {connect} from '../src/browser.ts';
-import type {Entry} from '../src/mod.ts';
+import {httpPuller, httpPusher, type Entry} from '../src/mod.ts';
 import {mutators} from './mutators.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -7,8 +7,9 @@ const $ = (id: string) => document.getElementById(id)!;
 const rep = await connect(
   // Next to this script in demo/out, see the build script.
   new URL('../src/worker.js', import.meta.url),
-  {name: 'demo', pushURL: '/push', pullURL: '/pull', pullInterval: 2000},
+  {name: 'demo', pullInterval: 2000},
   mutators,
+  {pusher: httpPusher('/push'), puller: httpPuller('/pull')},
 );
 Object.assign(window, {rep});
 

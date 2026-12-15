@@ -7,7 +7,7 @@ declare const self: SharedWorkerGlobalScope;
 
 export type WorkerConfig = {name: string} & Pick<
   HubOptions,
-  'pushURL' | 'pullURL' | 'schemaVersion' | 'pullInterval'
+  'schemaVersion' | 'pullInterval'
 >;
 
 // The config is the worker's name, so tabs that disagree about it get

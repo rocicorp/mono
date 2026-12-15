@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {MessageChannel} from 'node:worker_threads';
 import {afterEach, test} from 'node:test';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {MemStore} from '../../replicache/src/kv/mem-store.ts';
@@ -8,11 +7,12 @@ import {mutators} from '../demo/mutators.ts';
 import {
   Hub,
   Storage,
+  localPorts,
   Rep,
   type Down,
   type Entry,
   type JSONValue,
-  type Port,
+  type Puller,
   type Up,
 } from '../src/mod.ts';
 
@@ -41,48 +41,52 @@ class World {
   /** The last value each tab's subscriptions delivered. */
   readonly shown = new Map<Tab, {k?: Entry[]; list?: JSONValue}>();
   readonly tabs = new Set<Tab>();
+  /** Which tab ran each push and pull. */
+  readonly asked: Tab[] = [];
   online = true;
   delay = () => 0;
   hub!: Hub;
 
-  readonly #fetch = async (url: string | URL | Request, init?: RequestInit) => {
+  /** The network as a tab sees it. Tests replace these to break it. */
+  async call<R>(serve: () => R | Promise<R>): Promise<R> {
     await sleep(this.delay());
     if (!this.online) {
       throw new TypeError('offline');
     }
-    const body = JSON.parse(init!.body as string);
-    const result =
-      url === 'push'
-        ? await this.backend.push(body)
-        : this.backend.pull(body);
+    const result = await serve();
     await sleep(this.delay());
     if (!this.online) {
       throw new TypeError('offline');
     }
-    return new Response(JSON.stringify(result ?? null));
-  };
+    return result;
+  }
 
   async openHub() {
     // A new worker knows only what the old one wrote.
     this.storage = new CountingStorage(this.store);
     this.hub = await Hub.open(this.storage, {
-      pushURL: 'push',
-      pullURL: 'pull',
-      fetch: this.#fetch,
       pushDelay: 1,
+      requestTimeout: 50,
       retryDelay: 2,
       pullInterval: null,
     });
   }
 
-  openTab(): Tab {
-    // @types/node leaves out `onmessage`, which Node's MessagePort has.
-    const {port1, port2} = new MessageChannel() as unknown as {
-      port1: Port<Down, Up>;
-      port2: Port<Up, Down>;
-    };
-    this.hub.connect(port1);
-    const tab = new Rep({port: port2, mutators});
+  openTab(network: {puller?: Puller} = {}): Tab {
+    const [tabPort, hubPort] = localPorts<Up, Down>();
+    this.hub.connect(hubPort);
+    const tab: Tab = new Rep({
+      port: tabPort,
+      mutators,
+      pusher: request => {
+        this.asked.push(tab);
+        return this.call(() => this.backend.push(request));
+      },
+      puller: request => {
+        this.asked.push(tab);
+        return (network.puller ?? (r => this.call(() => this.backend.pull(r as never))))(request);
+      },
+    });
     this.tabs.add(tab);
     const shown: {k?: Entry[]; list?: JSONValue} = {};
     this.shown.set(tab, shown);
@@ -370,6 +374,46 @@ test('a transaction never sees two snapshots', async () => {
   assert.equal(mixed, 0);
   // Otherwise this test shows nothing.
   assert.ok(sawNew > 10, `only ${sawNew} queries saw the new snapshot`);
+});
+
+test('the tab last used talks to the server, and another takes over', async () => {
+  const w = await setup();
+  const a = w.openTab();
+  const b = w.openTab();
+  await Promise.all([a.ready, b.ready]);
+  await sleep(20);
+  w.asked.length = 0;
+
+  await a.mutate.increment({key: 'n', delta: 1});
+  await w.settled();
+  assert.deepEqual(new Set(w.asked), new Set([a]));
+
+  w.asked.length = 0;
+  await b.mutate.increment({key: 'n', delta: 1});
+  await w.settled();
+  assert.deepEqual(new Set(w.asked), new Set([b]));
+
+  // b goes away while it is pulling. a finishes the job.
+  w.delay = () => 10;
+  void b.mutate.increment({key: 'n', delta: 1});
+  await until(() => w.backend.rows.get('n')?.value === 3);
+  w.closeTab(b);
+  w.delay = () => 0;
+  await w.settled();
+  assert.equal(await get(a, 'n'), 3);
+});
+
+test('a tab that never answers is passed over', async () => {
+  const w = await setup();
+  const a = w.openTab();
+  await a.ready;
+  await sleep(20);
+  // Like a tab the browser froze: it is there, and nothing comes back.
+  const frozen = w.openTab({puller: () => new Promise(() => {})});
+  await frozen.mutate.increment({key: 'n', delta: 1});
+  await until(async () => (await get(a, 'n')) === 1);
+  await until(() => a.pendingCount === 0);
+  assert.deepEqual(w.backend.entries(), [['n', 1]]);
 });
 
 function random(seed: number) {
