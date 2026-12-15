@@ -787,16 +787,13 @@ test('does not ping when ping timeout is aborted by inbound message', async () =
 const mockProfileID = 'pProfID1';
 
 const mockRep = {
-  query() {
-    return Promise.resolve(new Map());
-  },
   get profileID() {
     return Promise.resolve(mockProfileID);
   },
 } as unknown as ReplicacheImpl;
 const mockQueryManager = {
   getQueriesPatch() {
-    return Promise.resolve([]);
+    return Promise.resolve(new Map());
   },
 } as unknown as QueryManager;
 

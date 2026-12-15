@@ -1,6 +1,4 @@
 import type {LogContext} from '@rocicorp/logger';
-import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
-import type {ReplicacheImpl} from '../../../replicache/src/impl.ts';
 import type {
   EphemeralID,
   MutationTrackingData,
@@ -11,7 +9,6 @@ import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
 import {must} from '../../../shared/src/must.ts';
 import {resolver, type Resolver} from '../../../shared/src/resolver.ts';
 import {emptyObject} from '../../../shared/src/sentinels.ts';
-import * as v from '../../../shared/src/valita.ts';
 import {
   ApplicationError,
   isApplicationError,
@@ -22,18 +19,17 @@ import {ErrorOrigin} from '../../../zero-protocol/src/error-origin.ts';
 import {ErrorReason} from '../../../zero-protocol/src/error-reason.ts';
 import {ProtocolError} from '../../../zero-protocol/src/error.ts';
 import type {MutationID} from '../../../zero-protocol/src/mutation-id.ts';
-import {
-  mutationResultSchema,
-  type MutationError,
-  type MutationOk,
+import type {
+  MutationError,
+  MutationOk,
 } from '../../../zero-protocol/src/mutation.ts';
 import type {
   PushError,
   PushOk,
   PushResponseBody,
 } from '../../../zero-protocol/src/push.ts';
+import type {ClientStore, MutationResultChange} from './client-store.ts';
 import {isZeroError, type ZeroError} from './error.ts';
-import {MUTATIONS_KEY_PREFIX} from './keys.ts';
 
 type MutationSuccessType = ReadonlyJSONValue | undefined;
 type MutationErrorType = ApplicationError | ZeroError;
@@ -82,19 +78,13 @@ export class MutationTracker {
 
   setClientIDAndWatch(
     clientID: string,
-    experimentalWatch: ReplicacheImpl['experimentalWatch'],
+    clientStore: Pick<ClientStore, 'watchMutationResults'>,
   ) {
     assert(this.#clientID === undefined, 'clientID already set');
     this.#clientID = clientID;
-    experimentalWatch(
-      diffs => {
-        this.#processMutationResponses(diffs);
-      },
-      {
-        prefix: MUTATIONS_KEY_PREFIX + clientID + '/',
-        initialValuesInFirstDiff: true,
-      },
-    );
+    clientStore.watchMutationResults(clientID, changes => {
+      this.#processMutationResponses(changes);
+    });
   }
 
   trackMutation(): MutationTrackingData<MutationSuccessType> {
@@ -148,39 +138,19 @@ export class MutationTracker {
   /**
    * Used when zero-cache pokes down mutation results.
    */
-  #processMutationResponses(diffs: NoIndexDiff): void {
+  #processMutationResponses(changes: Iterable<MutationResultChange>): void {
     const clientID = must(this.#clientID);
     let largestLmid = 0;
-    for (const diff of diffs) {
-      const mutationID = Number(
-        diff.key.slice(MUTATIONS_KEY_PREFIX.length + clientID.length + 1),
-      );
-      assert(
-        !isNaN(mutationID),
-        `MutationTracker received a diff with an invalid mutation ID: ${diff.key}`,
-      );
+    for (const {mutationID, result} of changes) {
       largestLmid = Math.max(largestLmid, mutationID);
-      switch (diff.op) {
-        case 'add': {
-          // Results are stored as the server sent them, so a newer server can
-          // add fields. Don't use 'strip': mutationResultSchema's OK branch
-          // has no discriminator, so it would turn every error into `{}`.
-          const result = v.parse(
-            diff.newValue,
-            mutationResultSchema,
-            'passthrough',
-          );
-          if ('error' in result) {
-            this.#processMutationError(clientID, mutationID, result);
-          } else {
-            this.#processMutationOk(clientID, mutationID, result);
-          }
-          break;
-        }
-        case 'del':
-          break;
-        case 'change':
-          throw new Error('MutationTracker does not expect change operations');
+      if (result === undefined) {
+        // The result was removed from the store.
+        continue;
+      }
+      if ('error' in result) {
+        this.#processMutationError(clientID, mutationID, result);
+      } else {
+        this.#processMutationOk(clientID, mutationID, result);
       }
     }
 

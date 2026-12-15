@@ -130,8 +130,6 @@ export type ZeroConnectionReplicache = Pick<
   | 'cookie'
   // The auth token; read when connecting, written by `setAuth`.
   | 'auth'
-  // Reading the desired queries that are sent to the server.
-  | 'query'
   // Applying what the server sent.
   | 'poke'
   // Asking for the pending mutations to be pushed once connected.
@@ -1066,8 +1064,8 @@ export class ZeroConnection {
 
     lc.debug?.('Resolving connect resolver');
     must(this.#socket);
-    const queriesPatch = await this.#rep.query(tx =>
-      this.#queryManager.getQueriesPatch(tx, this.#initConnectionQueries),
+    const queriesPatch = await this.#queryManager.getQueriesPatch(
+      this.#initConnectionQueries,
     );
 
     const hasDeletedClients = () =>
@@ -2196,7 +2194,7 @@ export class OnlineManager extends Subscribable<boolean> {
 }
 
 export async function createSocket(
-  rep: Pick<ReplicacheImpl, 'query' | 'profileID'>,
+  rep: Pick<ReplicacheImpl, 'profileID'>,
   queryManager: Pick<QueryManager, 'getQueriesPatch'>,
   deleteClientsManager: Pick<DeleteClientsManager, 'getDeletedClients'>,
   socketOrigin: WSString,
@@ -2246,7 +2244,7 @@ export async function createSocket(
   // instead.  encodeURIComponent to ensure it only contains chars allowed
   // for a `protocol`.
   const WS = mustGetBrowserGlobal('WebSocket');
-  const queriesPatchP = rep.query(tx => queryManager.getQueriesPatch(tx));
+  const queriesPatchP = queryManager.getQueriesPatch();
   onEvent?.('reading deleted clients');
   const deletedClientsArray = await deleteClientsManager.getDeletedClients();
   let deletedClients: DeleteClientsBody | undefined =

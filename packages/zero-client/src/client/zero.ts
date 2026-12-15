@@ -95,6 +95,7 @@ import {
   reportReloadReason,
   resetBackoff,
 } from './reload-error-handler.ts';
+import {ReplicacheClientStore} from './replicache-client-store.ts';
 import {getServer} from './server-option.ts';
 import {STORAGE_VERSION} from './storage-version.ts';
 import {version} from './version.ts';
@@ -465,10 +466,8 @@ export class Zero<
       );
     }
 
-    this.#mutationTracker.setClientIDAndWatch(
-      rep.clientID,
-      rep.experimentalWatch.bind(rep),
-    );
+    const clientStore = new ReplicacheClientStore(rep);
+    this.#mutationTracker.setClientIDAndWatch(rep.clientID, clientStore);
 
     // Members that are not created yet (the query manager, the update-needed
     // and client-state-not-found callbacks) are passed as functions that look
@@ -488,8 +487,8 @@ export class Zero<
       onOnlineChange,
       rep,
       queryManager: {
-        getQueriesPatch: (tx, lastPatch) =>
-          this.#queryManager.getQueriesPatch(tx, lastPatch),
+        getQueriesPatch: lastPatch =>
+          this.#queryManager.getQueriesPatch(lastPatch),
         handleClosed: reason => this.#queryManager.handleClosed(reason),
         handleTransformErrors: errors =>
           this.#queryManager.handleTransformErrors(errors),
@@ -614,7 +613,7 @@ export class Zero<
 
         this.#zeroConnection.sendIfConnected([msg[0], body]);
       },
-      rep.experimentalWatch.bind(rep),
+      clientStore,
       maxRecentQueries,
       options.queryChangeThrottleMs ?? DEFAULT_QUERY_CHANGE_THROTTLE_MS,
       slowMaterializeThreshold,

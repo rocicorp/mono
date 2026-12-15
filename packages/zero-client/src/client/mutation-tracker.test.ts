@@ -14,6 +14,7 @@ import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts'
 import type {PushResponseBody} from '../../../zero-protocol/src/push.ts';
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {ClientErrorKind} from './client-error-kind.ts';
+import {testClientStore} from './client-store-test-utils.ts';
 import {makeReplicacheMutator} from './custom.ts';
 import {ClientError, isServerError} from './error.ts';
 import {toMutationResponseKey} from './keys.ts';
@@ -37,7 +38,7 @@ describe('MutationTracker', () => {
 
   test('tracks a mutation and resolves on success', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
 
@@ -58,7 +59,7 @@ describe('MutationTracker', () => {
 
   test('tracks a mutation and rejects with error on error', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const {serverPromise, ephemeralID} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
 
@@ -87,7 +88,7 @@ describe('MutationTracker', () => {
 
   test('includes server-provided details when rejecting mutations', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const {serverPromise, ephemeralID} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
 
@@ -119,7 +120,7 @@ describe('MutationTracker', () => {
 
   test('calls onFatalError for unsupportedPushVersion and does not resolve mutations', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
 
@@ -154,7 +155,7 @@ describe('MutationTracker', () => {
 
   test('emits fatal error for http push failure', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const response: PushResponseBody = {
       error: 'http',
@@ -177,7 +178,7 @@ describe('MutationTracker', () => {
 
   test('emits fatal error for ooo mutation result', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
@@ -207,7 +208,7 @@ describe('MutationTracker', () => {
 
   test('rejects mutations from other clients', () => {
     const {tracker} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const mutation = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation.ephemeralID, 1);
 
@@ -234,7 +235,7 @@ describe('MutationTracker', () => {
 
   test('handles multiple concurrent mutations', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const mutation1 = tracker.trackMutation();
     const mutation2 = tracker.trackMutation();
 
@@ -269,7 +270,7 @@ describe('MutationTracker', () => {
 
   test('mutation tracker size goes down each time a mutation is resolved or rejected', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 1);
 
@@ -303,7 +304,7 @@ describe('MutationTracker', () => {
 
   test('mutations are not tracked on rebase', async () => {
     const {tracker: mt} = createTracker();
-    mt.setClientIDAndWatch(CLIENT_ID, watch);
+    mt.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
     const mutator = makeReplicacheMutator(
       createSilentLogContext(),
       async () => {},
@@ -354,7 +355,7 @@ describe('MutationTracker', () => {
       };
     };
     const tracker = new MutationTracker(lc, ackMutations, onFatalError);
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 1);
@@ -407,7 +408,7 @@ describe('MutationTracker', () => {
       };
     };
     const tracker = new MutationTracker(lc, ackMutations, onFatalError);
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const ok = tracker.trackMutation();
     tracker.mutationIDAssigned(ok.ephemeralID, 1);
@@ -447,7 +448,7 @@ describe('MutationTracker', () => {
 
   test('tracked mutations are resolved on reconnect', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 1);
@@ -478,7 +479,7 @@ describe('MutationTracker', () => {
 
   test('notified whenever the outstanding mutation count goes to 0', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     let callCount = 0;
     tracker.onAllMutationsApplied(() => {
@@ -575,7 +576,7 @@ describe('MutationTracker', () => {
 
   test('mutations can be rejected before a mutation id is assigned', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.rejectMutation(ephemeralID, new Error('test error'));
@@ -591,7 +592,7 @@ describe('MutationTracker', () => {
 
   test('mutations can be rejected locally with an unwrapped application error', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const appError = new ApplicationError('test app error', {
       details: {location: 'client'},
@@ -611,7 +612,7 @@ describe('MutationTracker', () => {
 
   test('trying to resolve a mutation with an unassigned ephemeral id does not throw', () => {
     const {tracker} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     tracker.trackMutation();
     const response: PushResponseBody = {
@@ -627,7 +628,7 @@ describe('MutationTracker', () => {
 
   test('trying to reject a mutation with an a unassigned ephemeral id does not throw', () => {
     const {tracker} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     tracker.trackMutation();
     const response: PushResponseBody = {
@@ -643,7 +644,7 @@ describe('MutationTracker', () => {
 
   test('alreadyProcessed leaves the mutation for the lmid advance to resolve', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
@@ -680,7 +681,7 @@ describe('MutationTracker', () => {
       };
     };
     const tracker = new MutationTracker(lc, ackMutations, onFatalError);
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
@@ -707,7 +708,7 @@ describe('MutationTracker', () => {
 
   test('rejectAllOutstandingMutations rejects pending mutations and notifies listeners', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     let notifications = 0;
     tracker.onAllMutationsApplied(() => {
@@ -752,7 +753,7 @@ describe('MutationTracker', () => {
 
   test('handles MutationOk delivered after outstanding mutations rejected', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const {ephemeralID, serverPromise} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
@@ -789,7 +790,7 @@ describe('MutationTracker', () => {
 
   test('ignores alreadyProcessed duplicate results after resolving once', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const {ephemeralID} = tracker.trackMutation();
     tracker.mutationIDAssigned(ephemeralID, 1);
@@ -840,7 +841,7 @@ describe('MutationTracker', () => {
 
   test('advancing lmid past outstanding lmid notifies "all mutations applied" listeners', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const listener = vi.fn();
     tracker.onAllMutationsApplied(listener);
@@ -863,7 +864,7 @@ describe('MutationTracker', () => {
 
   test('advancing lmid clears limbo mutations up to that lmid', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 1);
@@ -914,7 +915,7 @@ describe('MutationTracker', () => {
 
   test('failed push causes mutations to resolve that are under the current lmid', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 1);
@@ -961,7 +962,7 @@ describe('MutationTracker', () => {
 
   test('reconnecting puts outstanding mutations in limbo', async () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 3);
@@ -984,7 +985,7 @@ describe('MutationTracker', () => {
 
   test('advancing lmid does resolve all mutations before that lmid', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const mutation1 = tracker.trackMutation();
     tracker.mutationIDAssigned(mutation1.ephemeralID, 1);
@@ -1002,7 +1003,7 @@ describe('MutationTracker', () => {
   describe('fatal error handling', () => {
     test('calls onFatalError for unsupportedSchemaVersion', () => {
       const {tracker, onFatalError} = createTracker();
-      tracker.setClientIDAndWatch(CLIENT_ID, watch);
+      tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
       tracker.processPushResponse({
         error: 'unsupportedSchemaVersion',
@@ -1023,7 +1024,7 @@ describe('MutationTracker', () => {
 
     test('calls onFatalError for http error', () => {
       const {tracker, onFatalError} = createTracker();
-      tracker.setClientIDAndWatch(CLIENT_ID, watch);
+      tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
       tracker.processPushResponse({
         error: 'http',
@@ -1047,7 +1048,7 @@ describe('MutationTracker', () => {
 
     test('calls onFatalError for zeroPusher error', () => {
       const {tracker, onFatalError} = createTracker();
-      tracker.setClientIDAndWatch(CLIENT_ID, watch);
+      tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
       tracker.processPushResponse({
         error: 'zeroPusher',
@@ -1070,7 +1071,7 @@ describe('MutationTracker', () => {
 
   test('emits fatal error for unsupportedPushVersion', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const response: PushResponseBody = {
       error: 'unsupportedPushVersion',
@@ -1092,7 +1093,7 @@ describe('MutationTracker', () => {
 
   test('emits fatal error for unsupportedSchemaVersion', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const response: PushResponseBody = {
       error: 'unsupportedSchemaVersion',
@@ -1114,7 +1115,7 @@ describe('MutationTracker', () => {
 
   test('emits fatal error for zeroPusher error', () => {
     const {tracker, onFatalError} = createTracker();
-    tracker.setClientIDAndWatch(CLIENT_ID, watch);
+    tracker.setClientIDAndWatch(CLIENT_ID, testClientStore(watch));
 
     const response: PushResponseBody = {
       error: 'zeroPusher',

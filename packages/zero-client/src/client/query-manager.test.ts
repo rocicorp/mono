@@ -38,6 +38,7 @@ import type {GotCallback} from '../../../zql/src/query/query-delegate.ts';
 import {schema} from '../../../zql/src/query/test/test-schemas.ts';
 import {MAX_TTL_MS, type TTL} from '../../../zql/src/query/ttl.ts';
 import {ClientErrorKind} from './client-error-kind.ts';
+import {testClientStore} from './client-store-test-utils.ts';
 import {ClientError} from './error.ts';
 import {toGotQueriesKey} from './keys.ts';
 import {MutationTracker} from './mutation-tracker.ts';
@@ -64,7 +65,7 @@ test('add', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -110,7 +111,7 @@ test('add and remove a custom query', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -205,7 +206,7 @@ test('add renamed fields', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -395,7 +396,7 @@ test('remove, recent queries max size 0', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -464,7 +465,7 @@ test('remove, max recent queries size 2', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -630,7 +631,7 @@ test('add/remove/add/remove changes lru order max recent queries size 2', () => 
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -849,7 +850,7 @@ describe('getQueriesPatch', () => {
       'client1',
       schema.tables,
       send,
-      () => () => {},
+      testClientStore(undefined, () => testReadTransaction),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -876,7 +877,7 @@ describe('getQueriesPatch', () => {
       ['d/client1/shouldBeDeleted', 'unused'],
     ];
 
-    const patch = await queryManager.getQueriesPatch(testReadTransaction);
+    const patch = await queryManager.getQueriesPatch();
     expect(patch).toEqual(
       new Map(
         [
@@ -902,6 +903,7 @@ describe('getQueriesPatch', () => {
   describe('add a second query with same hash', () => {
     let send: Mock<(arg: ChangeDesiredQueriesMessage) => void>;
     let queryManager: QueryManager;
+    let testReadTransaction: TestTransaction;
 
     beforeEach(() => {
       send = vi.fn<(arg: ChangeDesiredQueriesMessage) => void>();
@@ -917,7 +919,7 @@ describe('getQueriesPatch', () => {
         'client1',
         schema.tables,
         send,
-        () => () => {},
+        testClientStore(undefined, () => testReadTransaction),
         maxRecentQueriesSize,
         queryChangeThrottleMs,
         slowMaterializeThreshold,
@@ -934,9 +936,9 @@ describe('getQueriesPatch', () => {
       queryManager.addLegacy(ast, ttl);
       queryManager.flushBatch();
 
-      const testReadTransaction = new TestTransaction();
+      testReadTransaction = new TestTransaction();
       testReadTransaction.scanEntries = [];
-      const patch = await queryManager.getQueriesPatch(testReadTransaction);
+      const patch = await queryManager.getQueriesPatch();
       expect(testReadTransaction.scanCalls).toEqual([{prefix: 'd/client1/'}]);
       const op = patch.get('0exun0d0iqan4l');
       v.assert(op, upPutOpSchema);
@@ -1128,7 +1130,7 @@ describe('getQueriesPatch', () => {
       'client1',
       schema.tables,
       send,
-      () => () => {},
+      testClientStore(undefined, () => testReadTransaction),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1175,7 +1177,7 @@ describe('getQueriesPatch', () => {
       ['d/client1/shouldBeDeleted', 'unused'],
     ];
 
-    const patch = await queryManager.getQueriesPatch(testReadTransaction);
+    const patch = await queryManager.getQueriesPatch();
     expect(patch).toMatchInlineSnapshot(`
       Map {
         "12fshk4151m9cn" => {
@@ -1251,7 +1253,7 @@ test('handleClosed marks queries as errored exactly once', () => {
     'client1',
     schema.tables,
     send,
-    experimentalWatch,
+    testClientStore(experimentalWatch),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -1303,7 +1305,7 @@ test('gotCallback, query already got', () => {
     'client1',
     schema.tables,
     send,
-    experimentalWatch,
+    testClientStore(experimentalWatch),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -1376,7 +1378,7 @@ test('gotCallback, query got after add', () => {
     'client1',
     schema.tables,
     send,
-    experimentalWatch,
+    testClientStore(experimentalWatch),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -1444,7 +1446,7 @@ test('gotCallback, query got after add then removed', () => {
     'client1',
     schema.tables,
     send,
-    experimentalWatch,
+    testClientStore(experimentalWatch),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -1522,7 +1524,7 @@ test('gotCallback, query got after subscription removed', () => {
     'client1',
     schema.tables,
     send,
-    experimentalWatch,
+    testClientStore(experimentalWatch),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -1603,7 +1605,7 @@ describe('queriesPatch with lastPatch', () => {
       'client1',
       schema.tables,
       send,
-      () => () => {},
+      testClientStore(undefined, () => testReadTransaction),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1618,7 +1620,7 @@ describe('queriesPatch with lastPatch', () => {
       'forever',
     );
     const testReadTransaction = new TestTransaction();
-    const patch = await queryManager.getQueriesPatch(testReadTransaction);
+    const patch = await queryManager.getQueriesPatch();
     expect([...patch.values()]).toEqual([
       {
         ast: {
@@ -1644,7 +1646,7 @@ describe('queriesPatch with lastPatch', () => {
       'client1',
       schema.tables,
       send,
-      () => () => {},
+      testClientStore(undefined, () => testReadTransaction),
       0,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1663,7 +1665,6 @@ describe('queriesPatch with lastPatch', () => {
 
     // patch and lastPatch are the same
     const patch1 = await queryManager.getQueriesPatch(
-      testReadTransaction,
       new Map([
         [
           '12fshk4151m9cn',
@@ -1683,7 +1684,6 @@ describe('queriesPatch with lastPatch', () => {
     // patch has a `del` event that is not in lastPatch
     clean();
     const patch2 = await queryManager.getQueriesPatch(
-      testReadTransaction,
       new Map([
         [
           '12fshk4151m9cn',
@@ -1733,7 +1733,7 @@ describe('query transform errors', () => {
       'client1',
       schema.tables,
       send,
-      experimentalWatch,
+      testClientStore(experimentalWatch),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1802,7 +1802,7 @@ describe('query transform errors', () => {
       'client1',
       schema.tables,
       send,
-      experimentalWatch,
+      testClientStore(experimentalWatch),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1852,7 +1852,7 @@ describe('query transform errors', () => {
       'client1',
       schema.tables,
       send,
-      experimentalWatch,
+      testClientStore(experimentalWatch),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1900,7 +1900,7 @@ describe('query transform errors', () => {
       'client1',
       schema.tables,
       send,
-      experimentalWatch,
+      testClientStore(experimentalWatch),
       maxRecentQueriesSize,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -1958,7 +1958,7 @@ test('gotCallback, add same got callback twice', () => {
     'client1',
     schema.tables,
     send,
-    experimentalWatch,
+    testClientStore(experimentalWatch),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -2031,7 +2031,7 @@ test('batching multiple operations in same microtask', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -2075,14 +2075,14 @@ describe('query manager & mutator interaction', () => {
   beforeEach(() => {
     send = vi.fn<(msg: ChangeDesiredQueriesMessage) => void>();
     mutationTracker = new MutationTracker(lc, ackMutations, onFatalError);
-    mutationTracker.setClientIDAndWatch('cid', () => () => {});
+    mutationTracker.setClientIDAndWatch('cid', testClientStore());
     queryManager = new QueryManager(
       lc,
       mutationTracker,
       'client1',
       schema.tables,
       send,
-      () => () => {},
+      testClientStore(),
       0,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -2165,7 +2165,7 @@ describe('Adding a query with TTL too large should warn', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -2262,7 +2262,7 @@ describe('update clamps TTL correctly', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -2415,7 +2415,7 @@ test('Getting the AST of custom query', () => {
     'client1',
     schema.tables,
     send,
-    () => () => {},
+    testClientStore(),
     maxRecentQueriesSize,
     queryChangeThrottleMs,
     slowMaterializeThreshold,
@@ -2454,7 +2454,7 @@ describe('gotCallback, persisted got is not trusted until authoritative', () => 
       'client1',
       schema.tables,
       send,
-      experimentalWatch,
+      testClientStore(experimentalWatch),
       0,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -2565,7 +2565,7 @@ describe('gotCallback, persisted got is cached until authoritative', () => {
       'client1',
       schema.tables,
       send,
-      experimentalWatch,
+      testClientStore(experimentalWatch),
       0,
       queryChangeThrottleMs,
       slowMaterializeThreshold,
@@ -2783,7 +2783,7 @@ test('sampled update times are weighted by UPDATE_SAMPLE_RATE', () => {
     'client1',
     schema.tables,
     vi.fn(),
-    () => () => {},
+    testClientStore(),
     0,
     queryChangeThrottleMs,
     slowMaterializeThreshold,

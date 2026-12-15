@@ -14,6 +14,7 @@ import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts'
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
 import {serverToClient} from '../../../zero-schema/src/name-mapper.ts';
+import {testClientStore} from './client-store-test-utils.ts';
 import {MutationTracker} from './mutation-tracker.ts';
 import {PokeHandler, mergePokes} from './zero-poke-handler.ts';
 
@@ -1969,7 +1970,7 @@ describe('mutation tracker interactions', () => {
       onFatalError,
     );
     const spy = vi.spyOn(tracker, 'lmidAdvanced');
-    tracker.setClientIDAndWatch(clientID, () => () => {});
+    tracker.setClientIDAndWatch(clientID, testClientStore());
     const pokeHandler = new PokeHandler(
       replicachePokeStub,
       onPokeErrorStub,
@@ -2017,7 +2018,7 @@ describe('mutation tracker interactions', () => {
       onFatalError,
     );
 
-    tracker.setClientIDAndWatch(clientID, () => () => {});
+    tracker.setClientIDAndWatch(clientID, testClientStore());
     const pokeHandler = new PokeHandler(
       replicachePokeStub,
       onPokeErrorStub,

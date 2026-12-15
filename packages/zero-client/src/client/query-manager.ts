@@ -1,5 +1,4 @@
 import type {LogContext} from '@rocicorp/logger';
-import type {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
 import type {ClientID} from '../../../replicache/src/sync/ids.ts';
 import {assert, unreachable} from '../../../shared/src/asserts.ts';
 import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
@@ -34,13 +33,12 @@ import type {CustomQueryID} from '../../../zql/src/query/named.ts';
 import type {GotCallback} from '../../../zql/src/query/query-delegate.ts';
 import {clampTTL, compareTTL, type TTL} from '../../../zql/src/query/ttl.ts';
 import type {ClientErrorKind} from './client-error-kind.ts';
+import type {ClientStore} from './client-store.ts';
 import type {ClientError} from './error.ts';
 import {type ZeroError} from './error.ts';
 import type {InspectorDelegate} from './inspector/inspector.ts';
 import type {QueryClientMetrics} from './inspector/lazy-inspector.ts';
-import {desiredQueriesPrefixForClient, GOT_QUERIES_KEY_PREFIX} from './keys.ts';
 import type {MutationTracker} from './mutation-tracker.ts';
-import type {ReadTransaction} from './replicache-types.ts';
 
 /**
  * Client query updates are timed for only the first of every
@@ -85,6 +83,7 @@ type PerQueryClientMetric = {
  */
 export class QueryManager implements InspectorDelegate {
   readonly #clientID: ClientID;
+  readonly #clientStore: Pick<ClientStore, 'desiredQueries'>;
   readonly #clientToServer: NameMapper;
   readonly #serverToClient: NameMapper;
   readonly #send: (change: ChangeDesiredQueriesMessage) => void;
@@ -127,7 +126,7 @@ export class QueryManager implements InspectorDelegate {
     clientID: ClientID,
     tables: Record<string, TableSchema>,
     send: (change: ChangeDesiredQueriesMessage) => void,
-    experimentalWatch: ReplicacheImpl['experimentalWatch'],
+    clientStore: Pick<ClientStore, 'watchGotQueries' | 'desiredQueries'>,
     recentQueriesMaxSize: number,
     queryChangeThrottleMs: number,
     slowMaterializeThreshold: number,
@@ -135,6 +134,7 @@ export class QueryManager implements InspectorDelegate {
   ) {
     this.#lc = lc.withContext('QueryManager');
     this.#clientID = clientID;
+    this.#clientStore = clientStore;
     this.#clientToServer = clientToServer(tables);
     this.#serverToClient = serverToClient(tables);
     this.#recentQueriesMaxSize = recentQueriesMaxSize;
@@ -161,46 +161,36 @@ export class QueryManager implements InspectorDelegate {
     // `markGotQueriesAuthoritative`), or another tab's state arriving via
     // replicache refresh. A live diff can therefore only revoke a cached
     // claim (a deleted key), never grant one.
-    experimentalWatch(
-      diff => {
-        const persisted = this.#awaitingPersistedGotDiff;
-        this.#awaitingPersistedGotDiff = false;
-        // A throwing callback must not leave the rest of the diff unapplied,
-        // or later keys would never enter the got set. The first error is
-        // rethrown once the sets are consistent.
-        let thrown: ThrownBy | undefined;
-        const fire = (queryHash: string, got: boolean | 'cached') => {
-          const e = this.#fireGotCallbacks(queryHash, got);
-          thrown ??= e;
-        };
-        for (const diffOp of diff) {
-          const queryHash = diffOp.key.substring(GOT_QUERIES_KEY_PREFIX.length);
-          switch (diffOp.op) {
-            case 'add':
-              this.#gotQueries.add(queryHash);
-              if (this.#gotQueriesAuthoritative) {
-                fire(queryHash, true);
-              } else if (persisted) {
-                this.#cachedQueries.add(queryHash);
-                fire(queryHash, 'cached');
-              }
-              break;
-            case 'del':
-              this.#gotQueries.delete(queryHash);
-              this.#cachedQueries.delete(queryHash);
-              fire(queryHash, false);
-              break;
+    clientStore.watchGotQueries(changes => {
+      const persisted = this.#awaitingPersistedGotDiff;
+      this.#awaitingPersistedGotDiff = false;
+      // A throwing callback must not leave the rest of the diff unapplied,
+      // or later keys would never enter the got set. The first error is
+      // rethrown once the sets are consistent.
+      let thrown: ThrownBy | undefined;
+      const fire = (queryHash: string, got: boolean | 'cached') => {
+        const e = this.#fireGotCallbacks(queryHash, got);
+        thrown ??= e;
+      };
+      for (const {hash: queryHash, got} of changes) {
+        if (got) {
+          this.#gotQueries.add(queryHash);
+          if (this.#gotQueriesAuthoritative) {
+            fire(queryHash, true);
+          } else if (persisted) {
+            this.#cachedQueries.add(queryHash);
+            fire(queryHash, 'cached');
           }
+        } else {
+          this.#gotQueries.delete(queryHash);
+          this.#cachedQueries.delete(queryHash);
+          fire(queryHash, false);
         }
-        if (thrown) {
-          throw thrown.error;
-        }
-      },
-      {
-        prefix: GOT_QUERIES_KEY_PREFIX,
-        initialValuesInFirstDiff: true,
-      },
-    );
+      }
+      if (thrown) {
+        throw thrown.error;
+      }
+    });
   }
 
   getAST(queryID: string): AST | undefined {
@@ -305,14 +295,11 @@ export class QueryManager implements InspectorDelegate {
    * queries with the current set of queries to understand what those were.
    */
   async getQueriesPatch(
-    tx: ReadTransaction,
     lastPatch?: Map<string, UpQueriesPatchOp>,
   ): Promise<Map<string, UpQueriesPatchOp>> {
-    const existingQueryHashes = new Set<string>();
-    const prefix = desiredQueriesPrefixForClient(this.#clientID);
-    for await (const key of tx.scan({prefix}).keys()) {
-      existingQueryHashes.add(key.substring(prefix.length, key.length));
-    }
+    const existingQueryHashes = await this.#clientStore.desiredQueries(
+      this.#clientID,
+    );
     const patch: Map<string, UpQueriesPatchOp> = new Map();
     for (const hash of existingQueryHashes) {
       if (!this.#queries.has(hash)) {
