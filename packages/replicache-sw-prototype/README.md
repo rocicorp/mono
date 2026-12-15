@@ -68,6 +68,14 @@ On top is an overlay with the writes of all pending mutations: first those
 the hub has ordered, then its own that the hub has not acknowledged. Mutators
 and subscriptions run in the tab, as today.
 
+Rows are forgotten again, least recently read first, once they exceed
+`cacheLimit` bytes (100 MB by default, the limit of Replicache's memory
+cache). A forgotten row is as if never read: the next read asks the hub, and
+a change to it is dropped. That is safe for everything but subscriptions,
+which must hear of changes, so the rows and scans that live subscriptions
+read are exempt and do not count as forgettable. The hub keeps no rows in
+memory, only the directory of pages and the pending mutations.
+
 - Local mutation: run it into the overlay, send it to the hub.
 - Own mutation acknowledged: nothing to do, it is already where the hub put it.
 - Another tab's mutation: run it. If we have unacknowledged ones, it goes
@@ -126,13 +134,13 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 1,656 lines (`src/`). That number is not comparable
+The prototype's core is 1,759 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
 `#catchUp`, `Base`, the retry, `Storage`, `Tabs`, and the hub's `connect`
 and `#applyPull`) is around 500 lines. Keeping `kvStore` objects working
-added about 270 of the 1,656 (`ProxyStore`, the tab's side of it, the
+added about 270 of them (`ProxyStore`, the tab's side of it, the
 options), and brings back a piece of what group A removed: something in a
 tab that other tabs depend on, with failover.
 
@@ -146,6 +154,15 @@ tab that other tabs depend on, with failover.
 - Subscriptions fire only for keys they read, and not for confirming pulls.
 - A tab reads only the rows it asks for, and a pull updates them without
   reading again.
+- With a memory limit, a tab that reads 500 rows never holds more than the
+  limit, reads forgotten rows again from the hub, and sees server changes to
+  them. With a limit of zero, subscriptions still get changed and new rows
+  of what they read without asking the hub. Four injected bugs (nothing
+  exempt, a subscribed scan no longer complete after its surroundings are
+  forgotten, a scan still counted complete after losing a row, no forgetting)
+  each fail these tests. Half the fuzz seeds run with a 50-byte limit, but
+  the fuzz did not catch the first of those bugs: its changes all come from
+  local mutations, which notify by another route.
 - A transaction whose reads straddle a pull sees one snapshot, not two.
 - A key written but never read still notifies when the server disagrees.
 - Paged storage equals a plain map under random puts, deletes, clears and
@@ -247,10 +264,12 @@ since they run in the tab on a data structure the prototype does not have.
 
 1. **What lazy rows cost.** Scans are known by key prefix only, so
    `scan({start, limit})` would need range bookkeeping. Index scans need the
-   hub to maintain the index, which moves indexes into the worker. The tab
-   never forgets a row, and forgetting safely needs thought, because "no
-   subscription read this" is what lets a tab drop parts of a patch. A
-   long-running transaction is re-run if a pull lands under it.
+   hub to maintain the index, which moves indexes into the worker. A
+   long-running transaction is re-run if a pull lands under it. What
+   subscriptions read is never forgotten (see Tab), so a subscription that
+   scans everything keeps everything in memory, as it does today. The limit
+   counts bytes of values with Replicache's `getSizeOfValue`, not real heap,
+   and I did not measure memory on Hermes.
 2. **A store object in the tabs** works, at a price beyond the hop measured
    above. If the tab being asked is frozen, every tab's reads and writes
    stall until the timeout (30 seconds by default; a new or mutating tab

@@ -64,6 +64,8 @@ class World {
   /** Which tab ran each push and pull. */
   readonly asked: Tab[] = [];
   online = true;
+  /** For the tabs opened from now on. */
+  cacheLimit: number | undefined;
   delay = () => 0;
   hub!: Hub;
 
@@ -114,6 +116,7 @@ class World {
         return (network.puller ?? (r => this.call(() => this.backend.pull(r as never))))(request);
       },
       store: mode === 'tab' ? (options.store?.(store) ?? store) : undefined,
+      cacheLimit: this.cacheLimit,
     });
     this.tabs.add(tab);
     const shown: {k?: Entry[]; list?: JSONValue} = {};
@@ -446,6 +449,75 @@ scenario('a tab that never answers is passed over', async () => {
   assert.deepEqual(w.backend.entries(), [['n', 1]]);
 });
 
+scenario('rows no subscription reads are forgotten, and read again when needed', async () => {
+  const w = await setup();
+  const entries: Record<string, JSONValue> = {};
+  for (let i = 0; i < 500; i++) {
+    entries[`row/${i}`] = 'x'.repeat(100) + i;
+  }
+  await elsewhere(w, 1, entries);
+  w.cacheLimit = 2000;
+  const a = w.openTab();
+  a.pull();
+  await until(async () => (await w.storage.scan('row/')).length === 500);
+
+  for (let i = 0; i < 500; i++) {
+    assert.equal(await get(a, `row/${i}`), entries[`row/${i}`]);
+    assert.ok(a.cacheSize <= 2000, `${a.cacheSize} bytes after ${i} reads`);
+  }
+  assert.ok(a.cacheSize > 1000, `${a.cacheSize} bytes: it should keep some`);
+  assert.equal((await a.query(tx => tx.scan({prefix: 'row/'}))).length, 500);
+  assert.ok(a.cacheSize <= 2000);
+
+  // Forgotten, so asked for again. The last one read is still there, which
+  // after the scan is the last in key order.
+  const {gets} = w.storage;
+  assert.equal(await get(a, 'row/99'), entries['row/99']);
+  assert.equal(w.storage.gets, gets);
+  assert.equal(await get(a, 'row/0'), entries['row/0']);
+  assert.equal(w.storage.gets, gets + 1);
+
+  // A change to a forgotten row is not missed, only not kept.
+  await elsewhere(w, 2, {'row/7': 'seven'});
+  a.pull();
+  await until(async () => (await w.storage.get('row/7')) === 'seven');
+  assert.equal(await get(a, 'row/7'), 'seven');
+});
+
+scenario('what subscriptions read is kept and they still hear of changes', async () => {
+  const w = await setup();
+  const entries: Record<string, JSONValue> = {list: [1]};
+  for (let i = 0; i < 100; i++) {
+    entries[`row/${i}`] = i;
+    entries[`k${i}`] = i;
+  }
+  await elsewhere(w, 1, entries);
+  // Nothing is kept unless a subscription needs it.
+  w.cacheLimit = 0;
+  const a = w.openTab();
+  a.pull();
+  await until(() => w.shown.get(a)?.k?.length === 100);
+  // Everything is read at once. The subscribed scan of `k` is part of it,
+  // and has to remain known in full when the rest is forgotten.
+  assert.equal((await all(a)).length, 201);
+  const kept = a.cacheSize;
+  assert.ok(kept > 0);
+  assert.equal(await get(a, 'row/5'), 5);
+  assert.equal(a.cacheSize, kept);
+
+  const {gets, scans} = w.storage;
+  await elsewhere(w, 2, {k5: 'five', kNew: 'new', list: [1, 2], 'row/5': 'x'});
+  a.pull();
+  await until(() => w.shown.get(a)?.k?.length === 101);
+  const shown = new Map(w.shown.get(a)!.k);
+  assert.equal(shown.get('k5'), 'five');
+  assert.equal(shown.get('kNew'), 'new');
+  assert.deepEqual(w.shown.get(a)!.list, [1, 2]);
+  // From memory: the subscriptions were told without asking the hub.
+  assert.deepEqual([w.storage.gets, w.storage.scans], [gets, scans]);
+  assert.equal(await get(a, 'row/5'), 'x');
+});
+
 /** A store that takes its time before each write, like a tab that was frozen. */
 const slow = (store: Store, delay: () => number): Store => ({
   read: () => store.read(),
@@ -519,6 +591,8 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
       return array[Math.floor(rand() * array.length)];
     };
     w.delay = () => Math.floor(rand() * 4);
+    // Every other seed with tabs that keep next to nothing in memory.
+    w.cacheLimit = seed % 2 ? 50 : undefined;
     w.openTab();
     let increments = 0;
     const items: number[] = [];

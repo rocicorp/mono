@@ -21,6 +21,7 @@ export function connectLocal<M extends Mutators>(options: {
   pusher: Pusher;
   puller: Puller;
   hub?: HubOptions | undefined;
+  cacheLimit?: number | undefined;
 }): Rep<M> {
   const {name, store, mutators, pusher, puller} = options;
   let hub = hubs.get(name);
@@ -30,7 +31,13 @@ export function connectLocal<M extends Mutators>(options: {
   }
   const [tabPort, hubPort] = localPorts<Up, Down>();
   hub.connect(hubPort);
-  return new Rep({port: tabPort, mutators, pusher, puller});
+  return new Rep({
+    port: tabPort,
+    mutators,
+    pusher,
+    puller,
+    cacheLimit: options.cacheLimit,
+  });
 }
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;

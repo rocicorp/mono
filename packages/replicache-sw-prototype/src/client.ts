@@ -2,6 +2,7 @@ import {deepEqual as jsonDeepEqual} from '../../shared/src/json.ts';
 import type {Store} from '../../replicache/src/kv/store.ts';
 import {withRead, withWrite} from '../../replicache/src/with-transactions.ts';
 import {resolver, type Resolver} from '../../shared/src/resolver.ts';
+import {getSizeOfValue} from '../../shared/src/size-of-value.ts';
 import {FENCE} from './proxy-store.ts';
 import {
   randomID,
@@ -64,18 +65,44 @@ const RETRY = Symbol('retry');
 const UNKNOWN = Symbol('unknown');
 type Peeked = JSONValue | undefined | typeof UNKNOWN;
 
+const sizeOf = (key: string, value: JSONValue | undefined) =>
+  key.length + (value === undefined ? 0 : getSizeOfValue(value));
+
+/** Adds `prefix` to prefixes of which none is the start of another. */
+function addPrefix(prefixes: string[], prefix: string): string[] {
+  if (prefixes.some(p => prefix.startsWith(p))) {
+    return prefixes;
+  }
+  return [...prefixes.filter(p => !p.startsWith(prefix)), prefix];
+}
+
 /**
- * The rows of the server snapshot that this tab has read so far. A row is
- * known because it was read by key, or because all rows with some prefix of
- * its key were read by a scan.
+ * The rows of the server snapshot that this tab has read and not forgotten.
+ * A row is known because it was read by key, or because all rows with some
+ * prefix of its key were read by a scan.
  */
 class Base {
+  /** Least recently read first. */
   readonly #rows: Layer = new Map();
   #prefixes: string[] = [];
   readonly #fetch: Fetch;
+  size = 0;
 
   constructor(fetch: Fetch) {
     this.#fetch = fetch;
+  }
+
+  #set(key: string, value: JSONValue | undefined): void {
+    this.#delete(key);
+    this.#rows.set(key, value);
+    this.size += sizeOf(key, value);
+  }
+
+  #delete(key: string): void {
+    if (this.#rows.has(key)) {
+      this.size -= sizeOf(key, this.#rows.get(key));
+      this.#rows.delete(key);
+    }
   }
 
   #covered(keyOrPrefix: string): boolean {
@@ -89,13 +116,24 @@ class Base {
     return this.#covered(key) ? undefined : UNKNOWN;
   }
 
+  /** Like `peek`, for a transaction: the row was of use. */
+  read(key: string): Peeked {
+    if (this.#rows.has(key)) {
+      const value = this.#rows.get(key);
+      this.#rows.delete(key);
+      this.#rows.set(key, value);
+      return value;
+    }
+    return this.#covered(key) ? undefined : UNKNOWN;
+  }
+
   async get(key: string): Promise<JSONValue | undefined> {
-    const known = this.peek(key);
+    const known = this.read(key);
     if (known !== UNKNOWN) {
       return known;
     }
     const [entry] = await this.#fetch({key});
-    this.#rows.set(key, entry?.[1]);
+    this.#set(key, entry?.[1]);
     return entry?.[1];
   }
 
@@ -105,10 +143,48 @@ class Base {
       return;
     }
     for (const [key, value] of await this.#fetch({prefix})) {
-      this.#rows.set(key, value);
+      this.#set(key, value);
     }
-    this.#prefixes = this.#prefixes.filter(p => !p.startsWith(prefix));
-    this.#prefixes.push(prefix);
+    this.#prefixes = addPrefix(this.#prefixes, prefix);
+  }
+
+  /**
+   * Forgets the rows read longest ago until what is left fits in `limit`
+   * bytes. A forgotten row is as if never read: changes to it are dropped
+   * and the next read asks the hub. So rows that `pinned` subscriptions read
+   * stay, however many: a change to them has to reach the subscription.
+   */
+  evict(limit: number, pinned: {keys: Set<string>; prefixes: string[]}[]): void {
+    const isPinned = (key: string) =>
+      pinned.some(
+        ({keys, prefixes}) =>
+          keys.has(key) || prefixes.some(prefix => key.startsWith(prefix)),
+      );
+    // Pinned rows go to the back of the line, to not be looked at again
+    // first thing next time. Hence the count: the loop would meet them again.
+    let unvisited = this.#rows.size;
+    for (const [key, value] of this.#rows) {
+      if (this.size <= limit || unvisited-- === 0) {
+        break;
+      }
+      this.#delete(key);
+      if (isPinned(key)) {
+        this.#set(key, value);
+        continue;
+      }
+      const covering = this.#prefixes.find(prefix => key.startsWith(prefix));
+      if (covering !== undefined) {
+        // Not all rows with this prefix are known any more. Those of the
+        // pinned scans inside it are.
+        let prefixes = this.#prefixes.filter(prefix => prefix !== covering);
+        for (const prefix of pinned.flatMap(p => p.prefixes)) {
+          if (prefix.startsWith(covering)) {
+            prefixes = addPrefix(prefixes, prefix);
+          }
+        }
+        this.#prefixes = prefixes;
+      }
+    }
   }
 
   keys(): Iterable<string> {
@@ -119,15 +195,16 @@ class Base {
   apply(op: PatchOp): void {
     if (op.op === 'clear') {
       this.#rows.clear();
+      this.size = 0;
       this.#prefixes = [''];
     } else if (this.#covered(op.key)) {
       if (op.op === 'put') {
-        this.#rows.set(op.key, op.value);
+        this.#set(op.key, op.value);
       } else {
-        this.#rows.delete(op.key);
+        this.#delete(op.key);
       }
     } else if (this.#rows.has(op.key)) {
-      this.#rows.set(op.key, op.op === 'put' ? op.value : undefined);
+      this.#set(op.key, op.op === 'put' ? op.value : undefined);
     }
   }
 }
@@ -177,7 +254,7 @@ class Tx implements WriteTx {
   }
 
   // A real implementation keeps the known rows in a sorted structure. This
-  // walks all of them, but no longer all of the data.
+  // walks all the tab has in memory, but no longer all of the data.
   async scan({prefix = ''} = {}) {
     this.prefixes.push(prefix);
     await this.#fromBase(this.#base.load(prefix));
@@ -193,7 +270,9 @@ class Tx implements WriteTx {
     for (const key of [...keys].sort()) {
       const value = this.writes.has(key)
         ? this.writes.get(key)
-        : peek(this.#overlay, this.#base, key);
+        : this.#overlay.has(key)
+          ? this.#overlay.get(key)
+          : this.#base.read(key);
       if (value !== undefined && value !== UNKNOWN) {
         entries.push([key, value]);
       }
@@ -231,6 +310,7 @@ export class Rep<M extends Mutators> {
   readonly #mutators: M;
   readonly #subscriptions = new Set<Subscription>();
   readonly #base = new Base(request => this.#fetch(request));
+  readonly #cacheLimit: number;
   /** How many pulls the base reflects, counted the way the hub counts. */
   #version = 0;
   #overlay: Layer = new Map();
@@ -261,9 +341,15 @@ export class Rep<M extends Mutators> {
      * then keeps its data in this tab's store, or another tab's.
      */
     store?: Store | undefined;
+    /**
+     * How many bytes of rows to keep in memory beyond those that
+     * subscriptions read. 100 MB if not given, as for Replicache's cache.
+     */
+    cacheLimit?: number | undefined;
     lockName?: string | undefined;
   }) {
     const {port, mutators, lockName} = options;
+    this.#cacheLimit = options.cacheLimit ?? 100 * 2 ** 20;
     this.#port = port;
     this.#mutators = mutators;
 
@@ -304,6 +390,11 @@ export class Rep<M extends Mutators> {
   /** Mutations the server has not confirmed yet, from any tab. */
   get pendingCount(): number {
     return this.#acked.length + this.#unacked.length;
+  }
+
+  /** Bytes of rows of the server snapshot held in memory. */
+  get cacheSize(): number {
+    return this.#base.size;
   }
 
   /** Mutations of this tab that the hub has not stored yet. */
@@ -404,6 +495,8 @@ export class Rep<M extends Mutators> {
         return await this.#upToDate(once);
       } finally {
         await this.#notify();
+        // Nothing is running, so nothing is in the middle of using a row.
+        this.#base.evict(this.#cacheLimit, [...this.#subscriptions]);
       }
     });
     this.#tail = run.catch(() => {});

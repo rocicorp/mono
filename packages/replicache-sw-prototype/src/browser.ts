@@ -16,6 +16,8 @@ export type ConnectOptions<M extends Mutators> = {
    * `create` is what `kvStore` takes today: its store stays in the tabs, and
    * the worker reaches it through one of them.
    */
+  /** See `Rep`. Per tab. */
+  cacheLimit?: number | undefined;
   kvStore?: 'idb' | 'mem' | URL | {create: (name: string) => Store} | undefined;
 } & Pick<HubOptions, 'schemaVersion' | 'pullInterval'>;
 
@@ -54,6 +56,7 @@ export async function connect<M extends Mutators>(
     pusher: options.pusher,
     puller: options.puller,
     store: inTab ? kvStore.create(`rep:${name}`) : undefined,
+    cacheLimit: options.cacheLimit,
     lockName,
   });
   // The hub has the tab the user last looked at do things for it: a tab in
