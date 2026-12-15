@@ -5,7 +5,7 @@
   "scripts": {
     "check": "tsc",
     "test": "node --test test/hub.test.ts test/storage.test.ts test/in-process.test.ts",
-    "build": "esbuild demo/app.ts src/worker.ts --bundle --format=esm --outbase=. --outdir=demo/out",
+    "build": "esbuild demo/app.ts demo/custom-store.ts src/worker.ts --bundle --format=esm --outbase=. --outdir=demo/out",
     "demo": "npm run build && node demo/server.ts",
     "test:browser": "npm run build && node test/browser.test.ts"
   },

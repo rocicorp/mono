@@ -18,11 +18,11 @@ const server = await start(0);
 const browser = await chromium.launch();
 const context = await browser.newContext();
 
-async function open(): Promise<Page> {
+async function open(query = ''): Promise<Page> {
   const page: Page = await context.newPage();
   page.on('console', m => console.log('  [page]', m.text()));
   page.on('pageerror', e => console.log('  [page error]', e));
-  await page.goto(server.url);
+  await page.goto(server.url + query);
   await page.waitForFunction(() => 'rep' in window);
   return page;
 }
@@ -116,6 +116,91 @@ try {
     // pullInterval is 2s. Three tabs each pulling would make 6 or more.
     assert.ok(pulls >= 2 && pulls <= 3, `${pulls} pulls in 4.5s with 3 tabs`);
     await c.close();
+  });
+
+  await b.close();
+  await a.close();
+
+  const databases = (page: Page) =>
+    page.evaluate(async () =>
+      (await indexedDB.databases()).map(d => d.name!).sort(),
+    );
+  const confirmed = async (page: Page) => {
+    await page.evaluate(() => (window as any).rep.pull());
+    await page.waitForFunction(() => (window as any).rep.pendingCount === 0);
+  };
+  // All kinds of store talk to the one server, so the count carries over.
+  let n = 3;
+
+  await step('a store object in the tabs: the worker keeps its data there', async () => {
+    a = await open('?store=tab');
+    b = await open('?store=tab');
+    await count(a, n);
+    await a.click('#inc');
+    await count(b, ++n);
+    await confirmed(a);
+    const names = await databases(a);
+    assert.ok(names.includes('custom:rep:demo-tab'), String(names));
+    assert.ok(!names.includes('rep:demo-tab'), String(names));
+  });
+
+  await step('the tab whose store was used closes, the other carries on', async () => {
+    await a.close();
+    await b.click('#inc');
+    await count(b, ++n);
+    await confirmed(b);
+    assert.equal(new Map(server.backend.entries()).get('count'), n);
+  });
+
+  await step('offline mutations in a tab store survive every tab closing', async () => {
+    server.state.failing = true;
+    await b.click('#inc');
+    await b.waitForFunction(() => (window as any).rep.unackedCount === 0);
+    await b.close();
+    a = await open('?store=tab');
+    await count(a, ++n);
+    assert.equal(await pending(a), 1);
+    server.state.failing = false;
+    await confirmed(a);
+    assert.equal(new Map(server.backend.entries()).get('count'), n);
+    await a.close();
+  });
+
+  await step('a store module by URL: the worker loads it and owns the data', async () => {
+    a = await open('?store=url');
+    b = await open('?store=url');
+    await count(a, n);
+    server.state.failing = true;
+    await a.click('#inc');
+    await count(b, ++n);
+    await a.waitForFunction(() => (window as any).rep.unackedCount === 0);
+    await a.close();
+    await b.close();
+    a = await open('?store=url');
+    await count(a, n);
+    assert.equal(await pending(a), 1);
+    assert.ok((await databases(a)).includes('custom:rep:demo-url'));
+    server.state.failing = false;
+    await confirmed(a);
+    await a.close();
+  });
+
+  await step('a memory store: shared by the tabs, gone with the worker', async () => {
+    a = await open('?store=mem');
+    b = await open('?store=mem');
+    await count(a, n);
+    server.state.failing = true;
+    await a.click('#inc');
+    await count(b, n + 1);
+    await a.waitForFunction(() => (window as any).rep.unackedCount === 0);
+    assert.ok(!(await databases(a)).includes('rep:demo-mem'));
+    await a.close();
+    await b.close();
+    server.state.failing = false;
+    a = await open('?store=mem');
+    // The increment was never pushed, and nothing kept it.
+    await count(a, n);
+    assert.equal(await pending(a), 0);
   });
 
   console.log('all browser steps passed');

@@ -144,8 +144,14 @@ export class Storage {
           await write.del(pageKey(id));
         }
       }
-      for (const [page, ops] of opsByPage) {
-        const rows = new Map(cleared ? [] : await this.#page(write, page.id));
+      // Read together: a proxied store sends what is asked for in one turn
+      // of the event loop as one request.
+      const touched = [...opsByPage];
+      const before = cleared
+        ? []
+        : await Promise.all(touched.map(([{id}]) => this.#page(write, id)));
+      for (const [i, [page, ops]] of touched.entries()) {
+        const rows = new Map(before[i]);
         for (const op of ops) {
           if (op.op === 'put') {
             rows.set(op.key, op.value);

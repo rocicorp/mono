@@ -1,16 +1,27 @@
 import {connect} from '../src/browser.ts';
 import {httpPuller, httpPusher, type Entry} from '../src/mod.ts';
+import {create} from './custom-store.ts';
 import {mutators} from './mutators.ts';
 
 const $ = (id: string) => document.getElementById(id)!;
 
-const rep = await connect(
+// ?store=mem, ?store=tab or ?store=url picks another kind of store.
+const kind = new URLSearchParams(location.search).get('store') ?? 'idb';
+const rep = await connect({
   // Next to this script in demo/out, see the build script.
-  new URL('../src/worker.js', import.meta.url),
-  {name: 'demo', pullInterval: 2000},
+  workerURL: new URL('../src/worker.js', import.meta.url),
+  name: `demo-${kind}`,
+  pullInterval: 2000,
   mutators,
-  {pusher: httpPusher('/push'), puller: httpPuller('/pull')},
-);
+  pusher: httpPusher('/push'),
+  puller: httpPuller('/pull'),
+  kvStore:
+    kind === 'tab'
+      ? {create}
+      : kind === 'url'
+        ? new URL('./custom-store.js', import.meta.url)
+        : (kind as 'idb' | 'mem'),
+});
 Object.assign(window, {rep});
 
 rep.subscribe(

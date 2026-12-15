@@ -1,18 +1,45 @@
 /// <reference lib="webworker" />
-import {Hub, type HubOptions} from './hub.ts';
 import {IDBStore} from '../../replicache/src/kv/idb-store.ts';
+import {MemStore} from '../../replicache/src/kv/mem-store.ts';
+import type {Store} from '../../replicache/src/kv/store.ts';
+import {Hub, type HubOptions} from './hub.ts';
+import {ProxyStore} from './proxy-store.ts';
 import {Storage} from './storage.ts';
+import {Tabs} from './tabs.ts';
 
 declare const self: SharedWorkerGlobalScope;
 
-export type WorkerConfig = {name: string} & Pick<
-  HubOptions,
-  'schemaVersion' | 'pullInterval'
->;
+export type WorkerConfig = {
+  name: string;
+  /**
+   * `idb` and `mem` are in the worker. `tab` is a store object that the app
+   * gave to the tabs, reached through one of them. `url` is a module the
+   * worker loads, exporting `create(name)` that returns a store.
+   */
+  kvStore: 'idb' | 'mem' | 'tab' | {url: string};
+} & Pick<HubOptions, 'schemaVersion' | 'pullInterval'>;
 
 // The config is the worker's name, so tabs that disagree about it get
 // different workers instead of silently sharing the first one's.
 const config: WorkerConfig = JSON.parse(self.name);
+const tabs = new Tabs();
+
+async function openStore(): Promise<Store> {
+  const {kvStore} = config;
+  const name = `rep:${config.name}`;
+  if (kvStore === 'idb') {
+    return new IDBStore(name);
+  }
+  if (kvStore === 'mem') {
+    // In the worker, so unlike today all tabs see the same memory store.
+    return new MemStore(name);
+  }
+  if (kvStore === 'tab') {
+    return new ProxyStore(tabs);
+  }
+  const module: {create(name: string): Store} = await import(kvStore.url);
+  return module.create(name);
+}
 
 const whenLockFree = (lockName: string) =>
   navigator.locks.request(lockName, () => {});
@@ -21,8 +48,8 @@ const whenLockFree = (lockName: string) =>
 // whose worker script has a different URL, waits here until the first is gone.
 const hub = new Promise<Hub>(resolve => {
   void navigator.locks.request(`rep-db:${config.name}`, async () => {
-    const storage = new Storage(new IDBStore(`rep:${config.name}`));
-    resolve(await Hub.open(storage, {...config, whenGone: whenLockFree}));
+    const storage = new Storage(await openStore());
+    resolve(new Hub(storage, {...config, tabs, whenGone: whenLockFree}));
     await new Promise(() => {});
   });
 });

@@ -45,6 +45,19 @@ export type PullResponse = {
   patch: PatchOp[];
 };
 
+export type Request =
+  | {push: PushRequest}
+  | {pull: PullRequest}
+  /** One read transaction on the tab's store. Answered with the values. */
+  | {get: string[]}
+  /**
+   * One write transaction on the tab's store. `seq` grows with every write
+   * the hub makes. A tab that gets a write late, after the hub gave up on it
+   * and went on with another tab, must not apply it: the store remembers the
+   * highest `seq` it took and skips anything at or below it.
+   */
+  | {seq: number; put: [key: string, value: JSONValue][]; del: string[]};
+
 export type Pusher = (request: PushRequest) => Promise<void>;
 export type Puller = (request: PullRequest) => Promise<PullResponse>;
 
@@ -59,7 +72,7 @@ export type Up =
   /** The user is looking at this tab: a good one to run requests in. */
   | {type: 'active'}
   /** The outcome of a `request`. */
-  | {type: 'response'; id: number; result?: PullResponse; error?: string};
+  | {type: 'response'; id: number; result?: unknown; error?: string};
 
 /** Hub -> tab. A port delivers these in the hub's canonical order. */
 export type Down =
@@ -71,10 +84,10 @@ export type Down =
   | {type: 'rows'; id: number; version: number; entries: Entry[]}
   | {type: 'mutation'; mutation: Mutation}
   /**
-   * Asks the tab to call its pusher or puller. Those are functions the app
-   * passed to the tab, so only a tab can call them.
+   * Asks the tab to do what only a tab can, because the app gave the tab the
+   * means: call its pusher or puller, or read or write its store.
    */
-  | {type: 'request'; id: number; push?: PushRequest; pull?: PullRequest}
+  | ({type: 'request'; id: number} & Request)
   /** The snapshot moved to the next version. */
   | {
       type: 'sync';

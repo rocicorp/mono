@@ -49,13 +49,21 @@ const replicache = (name: string, pullURL?: string) =>
     mutators,
   });
 
+/** `proxied` is the prototype with its store in the tab, not the worker. */
+type System = 'replicache' | 'prototype' | 'proxied';
+let proxied = false;
+
 const prototype = (name: string) =>
-  connect(
-    new URL('../src/worker.js', import.meta.url),
-    {name, pullInterval: null},
+  connect({
+    workerURL: new URL('../src/worker.js', import.meta.url),
+    name,
+    pullInterval: null,
     mutators,
-    {pusher: httpPusher('/push'), puller: httpPuller('/pull')},
-  );
+    pusher: httpPusher('/push'),
+    puller: httpPuller('/pull'),
+    // The proxied variant keeps the same data in a store that is in the tab.
+    kvStore: proxied ? {create: storeName => new IDBStore(storeName)} : 'idb',
+  });
 
 type Rep = {
   subscribe<R>(
@@ -99,6 +107,7 @@ const seed = {
   replicache: (name: string, numKeys: number) =>
     setupPersistedData(name, numKeys),
   prototype: seedPrototype,
+  proxied: seedPrototype,
 };
 
 type Tx = {
@@ -134,7 +143,7 @@ async function scan111(tx: Tx) {
  * with the worker already running).
  */
 async function startup(
-  system: 'replicache' | 'prototype',
+  system: System,
   name: string,
   numKeys: number,
   what: 'read' | 'scan',
@@ -162,7 +171,7 @@ async function firstPull(rep: {pull(): unknown; query: Function}) {
 
 /** A pull that changes one key, with 1,000 pending mutations to replay. */
 async function rebase(
-  system: 'replicache' | 'prototype',
+  system: System,
   name: string,
   arm: () => Promise<void>,
 ): Promise<Times> {
@@ -170,13 +179,23 @@ async function rebase(
     system === 'replicache' ? replicache(name, '/pull') : await prototype(name);
   // Both must hold the server's current cookie before the timed pull.
   await firstPull(rep);
+  const begin = now();
   entries = Object.fromEntries(range(1000).map(i => [`key${i}`, value()]));
   await rep.mutate.putMap(undefined as never);
   for (let i = 0; i < 1000; i++) {
     entries = {key: value()};
     await rep.mutate.putMap(undefined as never);
   }
-  // Let the prototype's hub store, push and pull before the timed part.
+  const mutated = now() - begin;
+  // Durable: persisted by Replicache, stored by the prototype's hub.
+  if (system === 'replicache') {
+    await (rep as ReturnType<typeof replicache>).persist();
+  } else {
+    while ((rep as Rep).unackedCount > 0) {
+      await sleep(1);
+    }
+  }
+  const durable = now() - begin;
   await sleep(500);
   if ('pendingCount' in rep && rep.pendingCount !== 1001) {
     throw new Error(`${rep.pendingCount} pending`);
@@ -186,7 +205,11 @@ async function rebase(
   const done = seen(rep as Rep, 'pull-done');
   void rep.pull();
   await done;
-  return {total: now() - start};
+  return {
+    'the 1,001 mutations': mutated,
+    'until they are durable': durable,
+    'the pull': now() - start,
+  };
 }
 
 /**
@@ -194,7 +217,7 @@ async function rebase(
  * mutations of its own, gets to see them.
  */
 async function crossTab(
-  system: 'replicache' | 'prototype',
+  system: System,
   name: string,
   n: number,
 ): Promise<Times> {
@@ -246,7 +269,7 @@ async function crossTab(
 
 /** A pull of `numKeys` new 1 KB values, until visible and until on disk. */
 async function pull(
-  system: 'replicache' | 'prototype',
+  system: System,
   name: string,
   numKeys: number,
   arm: () => Promise<void>,
@@ -267,4 +290,19 @@ async function pull(
   return {visible: visible - start, durable: now() - start};
 }
 
-Object.assign(window, {bench: {seed, startup, rebase, crossTab, pull}});
+const withStore =
+  <A extends unknown[], R>(fn: (system: System, ...args: A) => R) =>
+  (system: System, ...args: A): R => {
+    proxied = system === 'proxied';
+    return fn(system, ...args);
+  };
+
+Object.assign(window, {
+  bench: {
+    seed,
+    startup: withStore(startup),
+    rebase: withStore(rebase),
+    crossTab: withStore(crossTab),
+    pull: withStore(pull),
+  },
+});

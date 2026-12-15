@@ -8,6 +8,7 @@ import {
   type Up,
 } from './protocol.ts';
 import type {LogEntry, Meta, Storage} from './storage.ts';
+import {Tabs} from './tabs.ts';
 
 export type HubOptions = {
   schemaVersion?: string | undefined;
@@ -18,6 +19,8 @@ export type HubOptions = {
   retryDelay?: number | undefined;
   /** How long a tab gets to answer a push or pull before another is asked. */
   requestTimeout?: number | undefined;
+  /** Pass the one a `ProxyStore` uses, so that both ask the same tabs. */
+  tabs?: Tabs | undefined;
   /** Resolves once the tab holding the Web Lock `lockName` is gone. */
   whenGone?: ((lockName: string) => Promise<unknown>) | undefined;
 };
@@ -37,48 +40,42 @@ type TabPort = Port<Down, Up>;
 export class Hub {
   readonly #storage: Storage;
   readonly #options: HubOptions;
-  /** Least recently active first. The last one runs pushes and pulls. */
+  readonly #tabs: Tabs;
+  /** The tabs that have been sent `init`, and so get every change after it. */
   readonly #ports = new Set<TabPort>();
-  readonly #requests = new Map<
-    number,
-    {port: TabPort; done: (response: Up & {type: 'response'}) => void}
-  >();
-  #lastRequestID = 0;
-  #meta: Meta;
-  #log: LogEntry[];
+  #meta!: Meta;
+  #log: LogEntry[] = [];
   /** Counts the pulls applied since this hub started. */
   #version = 0;
 
-  #tail: Promise<unknown> = Promise.resolve();
+  /** Everything waits for storage to load, which can itself need a tab. */
+  #tail: Promise<unknown>;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #interval: ReturnType<typeof setInterval> | undefined;
   #syncing = false;
   #syncAgain = false;
   #failures = 0;
   #closed = false;
+  /** Storage is loaded. Until then there are no pending mutations to count. */
+  readonly ready: Promise<void>;
 
-  static async open(storage: Storage, options: HubOptions): Promise<Hub> {
-    let {meta, log} = await storage.load();
-    if (!meta) {
-      meta = {clientGroupID: randomID(), cookie: null};
-      await storage.setMeta(meta);
-    }
-    return new Hub(storage, options, meta, log);
-  }
-
-  private constructor(
-    storage: Storage,
-    options: HubOptions,
-    meta: Meta,
-    log: LogEntry[],
-  ) {
+  constructor(storage: Storage, options: HubOptions = {}) {
     this.#storage = storage;
     this.#options = options;
-    this.#meta = meta;
-    this.#log = log;
+    this.#tabs = options.tabs ?? new Tabs(options.requestTimeout);
+    this.#tail = this.ready = this.#load();
     const {pullInterval = 60_000} = options;
     if (pullInterval !== null) {
       this.#interval = setInterval(() => this.#schedule(0), pullInterval);
+    }
+  }
+
+  async #load(): Promise<void> {
+    const {meta, log} = await this.#storage.load();
+    this.#log = log;
+    this.#meta = meta ?? {clientGroupID: randomID(), cookie: null};
+    if (!meta) {
+      await this.#storage.setMeta(this.#meta);
     }
   }
 
@@ -90,6 +87,8 @@ export class Hub {
     port.onmessage = ({data}: Message<Up>) => {
       switch (data.type) {
         case 'hello':
+          // At once, not in line: loading storage may be waiting for a tab.
+          this.#tabs.add(port);
           void this.#serial(async () => {
             port.postMessage({
               type: 'init',
@@ -103,11 +102,11 @@ export class Hub {
           if (data.lockName !== undefined) {
             void this.#options
               .whenGone?.(data.lockName)
-              .then(() => this.#serial(() => this.#remove(port)));
+              .then(() => this.#remove(port));
           }
           break;
         case 'mutate':
-          this.#touch(port);
+          this.#tabs.touch(port);
           void this.#serial(async () => {
             // Durable before any tab is told about it, the sender included.
             this.#log.push(await this.#storage.append(data.mutation));
@@ -134,13 +133,13 @@ export class Hub {
           break;
         }
         case 'bye':
-          void this.#serial(() => this.#remove(port));
+          this.#remove(port);
           break;
         case 'active':
-          this.#touch(port);
+          this.#tabs.touch(port);
           break;
         case 'response':
-          this.#requests.get(data.id)?.done(data);
+          this.#tabs.respond(data);
           break;
       }
     };
@@ -163,53 +162,9 @@ export class Hub {
     return run;
   }
 
-  /** Moves a tab to the end of the line, where the next request goes. */
-  #touch(port: TabPort): void {
-    if (this.#ports.delete(port)) {
-      this.#ports.add(port);
-    }
-  }
-
   #remove(port: TabPort): void {
-    this.#ports.delete(port);
-    for (const [id, request] of this.#requests) {
-      if (request.port === port) {
-        request.done({type: 'response', id, error: 'tab closed'});
-      }
-    }
-  }
-
-  /** Has the most recently active tab run a push or a pull. */
-  async #request(
-    what: Pick<Down & {type: 'request'}, 'push' | 'pull'>,
-  ): Promise<PullResponse | undefined> {
-    const port = [...this.#ports].pop();
-    if (!port) {
-      throw new Error('no tab');
-    }
-    const id = ++this.#lastRequestID;
-    let timer;
-    const response = await new Promise<Up & {type: 'response'}>(done => {
-      this.#requests.set(id, {port, done});
-      port.postMessage({type: 'request', id, ...what});
-      // A tab can be frozen by the browser and never answer.
-      timer = setTimeout(
-        () => done({type: 'response', id, error: 'timeout'}),
-        this.#options.requestTimeout ?? 30_000,
-      );
-    });
-    clearTimeout(timer);
-    this.#requests.delete(id);
-    if (response.error !== undefined) {
-      // Whatever went wrong, try another tab next time, if there is one.
-      if (this.#ports.delete(port)) {
-        const others = [...this.#ports];
-        this.#ports.clear();
-        [port, ...others].forEach(p => this.#ports.add(p));
-      }
-      throw new Error(response.error);
-    }
-    return response.result;
+    this.#tabs.remove(port);
+    void this.#serial(() => this.#ports.delete(port));
   }
 
   #broadcast(message: Down): void {
@@ -237,6 +192,8 @@ export class Hub {
     try {
       do {
         this.#syncAgain = false;
+        // After everything in line, the load of storage included.
+        await this.#serial(() => {});
         const {clientGroupID, cookie} = this.#meta;
         const common = {
           profileID: 'prototype',
@@ -245,14 +202,13 @@ export class Hub {
         };
         if (this.#log.length > 0) {
           const mutations = this.#log.map(e => e.mutation);
-          await this.#request({push: {...common, pushVersion: 1, mutations}});
+          await this.#tabs.request({
+            push: {...common, pushVersion: 1, mutations},
+          });
         }
-        const response = await this.#request({
+        const response = (await this.#tabs.request({
           pull: {...common, pullVersion: 1, cookie},
-        });
-        if (!response) {
-          throw new Error('pull without a response');
-        }
+        })) as PullResponse;
         await this.#serial(() => this.#applyPull(response));
       } while (this.#syncAgain && !this.#closed);
       this.#failures = 0;

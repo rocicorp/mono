@@ -1,14 +1,40 @@
+import type {Store} from '../../replicache/src/kv/store.ts';
 import {Rep, type Mutators} from './client.ts';
+import type {HubOptions} from './hub.ts';
 import type {Puller, Pusher} from './protocol.ts';
 import type {WorkerConfig} from './worker.ts';
 
+export type ConnectOptions<M extends Mutators> = {
+  workerURL: string | URL;
+  name: string;
+  mutators: M;
+  pusher: Pusher;
+  puller: Puller;
+  /**
+   * `'idb'` (the default) and `'mem'` are run inside the worker. A URL is a
+   * module the worker loads, exporting `create(name)`. An object with
+   * `create` is what `kvStore` takes today: its store stays in the tabs, and
+   * the worker reaches it through one of them.
+   */
+  kvStore?: 'idb' | 'mem' | URL | {create: (name: string) => Store} | undefined;
+} & Pick<HubOptions, 'schemaVersion' | 'pullInterval'>;
+
 /** Everything a tab does to join: start or find the worker, and hold a lock. */
 export async function connect<M extends Mutators>(
-  workerURL: string | URL,
-  config: WorkerConfig,
-  mutators: M,
-  network: {pusher: Pusher; puller: Puller},
+  options: ConnectOptions<M>,
 ): Promise<Rep<M>> {
+  const {workerURL, name, kvStore = 'idb', schemaVersion, pullInterval} = options;
+  const inTab = typeof kvStore === 'object' && 'create' in kvStore;
+  const config: WorkerConfig = {
+    name,
+    schemaVersion,
+    pullInterval,
+    kvStore: inTab
+      ? 'tab'
+      : kvStore instanceof URL
+        ? {url: kvStore.href}
+        : kvStore,
+  };
   const worker = new SharedWorker(workerURL, {
     type: 'module',
     name: JSON.stringify(config),
@@ -22,8 +48,15 @@ export async function connect<M extends Mutators>(
       return new Promise(() => {});
     });
   });
-  const rep = new Rep({port: worker.port, mutators, lockName, ...network});
-  // The hub has the tab the user last looked at talk to the server: a tab in
+  const rep = new Rep({
+    port: worker.port,
+    mutators: options.mutators,
+    pusher: options.pusher,
+    puller: options.puller,
+    store: inTab ? kvStore.create(`rep:${name}`) : undefined,
+    lockName,
+  });
+  // The hub has the tab the user last looked at do things for it: a tab in
   // the background is throttled and may be frozen.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {

@@ -5,7 +5,7 @@ import {localPorts, type Down, type Puller, type Pusher, type Up} from './protoc
 import {Storage} from './storage.ts';
 
 /** One hub per database name in this JavaScript context. */
-const hubs = new Map<string, Promise<Hub>>();
+const hubs = new Map<string, Hub>();
 
 /**
  * Connects to a hub running in this JavaScript context, starting it if this
@@ -25,11 +25,11 @@ export function connectLocal<M extends Mutators>(options: {
   const {name, store, mutators, pusher, puller} = options;
   let hub = hubs.get(name);
   if (!hub) {
-    hub = Hub.open(new Storage(store()), options.hub ?? {});
+    hub = new Hub(new Storage(store()), options.hub);
     hubs.set(name, hub);
   }
   const [tabPort, hubPort] = localPorts<Up, Down>();
-  void hub.then(h => h.connect(hubPort));
+  hub.connect(hubPort);
   return new Rep({port: tabPort, mutators, pusher, puller});
 }
 

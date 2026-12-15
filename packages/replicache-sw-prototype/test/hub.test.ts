@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import {afterEach, test} from 'node:test';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {MemStore} from '../../replicache/src/kv/mem-store.ts';
+import type {Store} from '../../replicache/src/kv/store.ts';
 import {Backend} from '../demo/backend.ts';
 import {mutators} from '../demo/mutators.ts';
 import {
   Hub,
+  ProxyStore,
   Storage,
+  Tabs,
   localPorts,
   Rep,
   type Down,
@@ -33,11 +36,28 @@ class CountingStorage extends Storage {
   }
 }
 
+/**
+ * Where the store is. `worker`: with the hub. `tab`: every tab has a store
+ * object over the same data, and the hub reaches it through one of them.
+ */
+type Mode = 'worker' | 'tab';
+let mode: Mode = 'worker';
+
+/** Every scenario has to hold wherever the store is. */
+function scenario(name: string, fn: () => Promise<void>) {
+  for (const m of ['worker', 'tab'] as const) {
+    test(`${name} [store in ${m}]`, () => {
+      mode = m;
+      return fn();
+    });
+  }
+}
+
 /** One browser profile: a backend, storage, a hub and any number of tabs. */
 class World {
   readonly backend = new Backend();
-  readonly store = new MemStore(`test${Math.random()}`);
-  storage = new CountingStorage(this.store);
+  readonly storeName = `test${Math.random()}`;
+  storage!: CountingStorage;
   /** The last value each tab's subscriptions delivered. */
   readonly shown = new Map<Tab, {k?: Entry[]; list?: JSONValue}>();
   readonly tabs = new Set<Tab>();
@@ -63,16 +83,23 @@ class World {
 
   async openHub() {
     // A new worker knows only what the old one wrote.
-    this.storage = new CountingStorage(this.store);
-    this.hub = await Hub.open(this.storage, {
+    const tabs = new Tabs(50);
+    this.storage = new CountingStorage(
+      mode === 'tab' ? new ProxyStore(tabs) : new MemStore(this.storeName),
+    );
+    this.hub = new Hub(this.storage, {
       pushDelay: 1,
-      requestTimeout: 50,
+      tabs,
       retryDelay: 2,
       pullInterval: null,
     });
   }
 
-  openTab(network: {puller?: Puller} = {}): Tab {
+  openTab(
+    options: {puller?: Puller; store?: (store: Store) => Store} = {},
+  ): Tab {
+    const network = options;
+    const store = new MemStore(this.storeName);
     const [tabPort, hubPort] = localPorts<Up, Down>();
     this.hub.connect(hubPort);
     const tab: Tab = new Rep({
@@ -86,6 +113,7 @@ class World {
         this.asked.push(tab);
         return (network.puller ?? (r => this.call(() => this.backend.pull(r as never))))(request);
       },
+      store: mode === 'tab' ? (options.store?.(store) ?? store) : undefined,
     });
     this.tabs.add(tab);
     const shown: {k?: Entry[]; list?: JSONValue} = {};
@@ -108,6 +136,7 @@ class World {
 
   /** Waits until nothing is pending anywhere. */
   async settled() {
+    await this.hub.ready;
     await until(
       () =>
         this.hub.pendingCount === 0 &&
@@ -131,7 +160,8 @@ const get = (tab: Tab, key: string) => tab.query(tx => tx.get(key));
 
 let world: World;
 
-async function setup() {
+async function setup(m?: Mode) {
+  mode = m ?? mode;
   world = new World();
   await world.openHub();
   return world;
@@ -139,7 +169,7 @@ async function setup() {
 
 afterEach(() => world.killHub());
 
-test('a mutation shows at once, reaches the other tab, then the server', async () => {
+scenario('a mutation shows at once, reaches the other tab, then the server', async () => {
   const w = await setup();
   w.online = false;
   const a = w.openTab();
@@ -159,7 +189,7 @@ test('a mutation shows at once, reaches the other tab, then the server', async (
   assert.deepEqual(await all(b), [['n', 2]]);
 });
 
-test('concurrent tabs converge on the hub order', async () => {
+scenario('concurrent tabs converge on the hub order', async () => {
   const w = await setup();
   w.online = false;
   const a = w.openTab();
@@ -185,7 +215,7 @@ test('concurrent tabs converge on the hub order', async () => {
   assert.deepEqual(await get(b, 'l'), offline);
 });
 
-test('pending mutations of closed tabs survive a restart and get pushed', async () => {
+scenario('pending mutations of closed tabs survive a restart and get pushed', async () => {
   const w = await setup();
   w.online = false;
   const a = w.openTab();
@@ -211,7 +241,7 @@ test('pending mutations of closed tabs survive a restart and get pushed', async 
   assert.equal(await get(b, 'n'), 6);
 });
 
-test('a tab that closes right after mutating does not lose the mutation', async () => {
+scenario('a tab that closes right after mutating does not lose the mutation', async () => {
   const w = await setup();
   const a = w.openTab();
   const b = w.openTab();
@@ -222,7 +252,7 @@ test('a tab that closes right after mutating does not lose the mutation', async 
   assert.deepEqual(w.backend.entries(), [['n', 1]]);
 });
 
-test('server changes rebase pending mutations', async () => {
+scenario('server changes rebase pending mutations', async () => {
   const w = await setup();
   const a = w.openTab();
   await a.ready;
@@ -242,7 +272,7 @@ test('server changes rebase pending mutations', async () => {
   assert.deepEqual(w.backend.entries(), [['n', 11]]);
 });
 
-test('subscriptions fire for the keys they read, once per change', async () => {
+scenario('subscriptions fire for the keys they read, once per change', async () => {
   const w = await setup();
   const a = w.openTab();
   const b = w.openTab();
@@ -264,7 +294,7 @@ test('subscriptions fire for the keys they read, once per change', async () => {
   assert.deepEqual(lists, [[], [['item/1', 'x']]]);
 });
 
-test('requests do not grow with the number of tabs', async () => {
+scenario('requests do not grow with the number of tabs', async () => {
   const w = await setup();
   const tabs = Array.from({length: 10}, () => w.openTab());
   await Promise.all(tabs.map(tab => tab.ready));
@@ -289,7 +319,7 @@ function elsewhere(w: World, id: number, entries: Record<string, JSONValue>) {
   });
 }
 
-test('a tab reads only the rows it asks for', async () => {
+scenario('a tab reads only the rows it asks for', async () => {
   const w = await setup();
   const entries: Record<string, JSONValue> = {};
   for (let i = 0; i < 1000; i++) {
@@ -329,7 +359,7 @@ test('a tab reads only the rows it asks for', async () => {
   assert.equal(w.storage.gets, 4);
 });
 
-test('a key written without being read still notifies when the server differs', async () => {
+scenario('a key written without being read still notifies when the server differs', async () => {
   const w = await setup();
   const a = w.openTab();
   await a.ready;
@@ -350,7 +380,7 @@ test('a key written without being read still notifies when the server differs', 
   assert.deepEqual(seen, [1, 5]);
 });
 
-test('a transaction never sees two snapshots', async () => {
+scenario('a transaction never sees two snapshots', async () => {
   const w = await setup();
   const a = w.openTab();
   await a.ready;
@@ -376,7 +406,7 @@ test('a transaction never sees two snapshots', async () => {
   assert.ok(sawNew > 10, `only ${sawNew} queries saw the new snapshot`);
 });
 
-test('the tab last used talks to the server, and another takes over', async () => {
+scenario('the tab last used talks to the server, and another takes over', async () => {
   const w = await setup();
   const a = w.openTab();
   const b = w.openTab();
@@ -403,7 +433,7 @@ test('the tab last used talks to the server, and another takes over', async () =
   assert.equal(await get(a, 'n'), 3);
 });
 
-test('a tab that never answers is passed over', async () => {
+scenario('a tab that never answers is passed over', async () => {
   const w = await setup();
   const a = w.openTab();
   await a.ready;
@@ -416,6 +446,61 @@ test('a tab that never answers is passed over', async () => {
   assert.deepEqual(w.backend.entries(), [['n', 1]]);
 });
 
+/** A store that takes its time before each write, like a tab that was frozen. */
+const slow = (store: Store, delay: () => number): Store => ({
+  read: () => store.read(),
+  write: async () => {
+    await sleep(delay());
+    return store.write();
+  },
+  close: () => store.close(),
+  closed: false,
+});
+
+test('the tab holding the store closes during a write, and another finishes it', async () => {
+  const w = await setup('tab');
+  const a = w.openTab();
+  const b = w.openTab({store: s => slow(s, () => 10)});
+  await Promise.all([a.ready, b.ready]);
+  await sleep(20);
+  b.active();
+  void a.mutate.increment({key: 'n', delta: 1});
+  // The write is with b now, and b does not live to finish it.
+  await sleep(5);
+  w.closeTab(b);
+  await w.settled();
+  assert.deepEqual(w.backend.entries(), [['n', 1]]);
+
+  w.killHub();
+  await w.openHub();
+  assert.equal(await get(w.openTab(), 'n'), 1);
+});
+
+test('a write that a thawed tab applies late does not undo later writes', async () => {
+  const w = await setup('tab');
+  w.online = false;
+  const a = w.openTab();
+  let delay = 0;
+  const b = w.openTab({store: s => slow(s, () => delay)});
+  await Promise.all([a.ready, b.ready]);
+  await sleep(20);
+  b.active();
+  // b gets the write of the first mutation and sits on it past the timeout.
+  // a then does that write and the next one, and only then b does its own.
+  // (A tab that mutates becomes the one the hub asks, hence b mutates.)
+  delay = 120;
+  await b.mutate.append({key: 'list', item: 1});
+  await until(() => b.unackedCount === 0);
+  delay = 0;
+  await a.mutate.append({key: 'list', item: 2});
+  await until(() => a.unackedCount === 0);
+  await sleep(150);
+
+  w.killHub();
+  await w.openHub();
+  assert.deepEqual(await get(w.openTab(), 'list'), [1, 2]);
+});
+
 function random(seed: number) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -426,7 +511,7 @@ function random(seed: number) {
 }
 
 for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
-  test(`fuzz ${seed}: nothing lost, nothing doubled, all tabs agree`, async () => {
+  scenario(`fuzz ${seed}: nothing lost, nothing doubled, all tabs agree`, async () => {
     const w = await setup();
     const rand = random(seed);
     const pick = <T>(items: Iterable<T>) => {

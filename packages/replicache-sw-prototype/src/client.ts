@@ -1,5 +1,8 @@
 import {deepEqual as jsonDeepEqual} from '../../shared/src/json.ts';
+import type {Store} from '../../replicache/src/kv/store.ts';
+import {withRead, withWrite} from '../../replicache/src/with-transactions.ts';
 import {resolver, type Resolver} from '../../shared/src/resolver.ts';
+import {FENCE} from './proxy-store.ts';
 import {
   randomID,
   type Down,
@@ -11,6 +14,7 @@ import {
   type Port,
   type Puller,
   type Pusher,
+  type Request,
   type Up,
 } from './protocol.ts';
 
@@ -252,9 +256,14 @@ export class Rep<M extends Mutators> {
     /** Called when the hub picks this tab to talk to the server. */
     pusher: Pusher;
     puller: Puller;
+    /**
+     * A store object, if the hub is in a worker and cannot have it. The hub
+     * then keeps its data in this tab's store, or another tab's.
+     */
+    store?: Store | undefined;
     lockName?: string | undefined;
   }) {
-    const {port, mutators, pusher, puller, lockName} = options;
+    const {port, mutators, lockName} = options;
     this.#port = port;
     this.#mutators = mutators;
 
@@ -273,8 +282,8 @@ export class Rep<M extends Mutators> {
         return;
       }
       if (data.type === 'request') {
-        const {id, push, pull} = data;
-        (push ? pusher(push).then(() => undefined) : puller(pull!)).then(
+        const {id} = data;
+        this.#serve(data, options).then(
           result => port.postMessage({type: 'response', id, result}),
           e => port.postMessage({type: 'response', id, error: String(e)}),
         );
@@ -328,6 +337,43 @@ export class Rep<M extends Mutators> {
 
   pull(): void {
     this.#port.postMessage({type: 'pull'});
+  }
+
+  /** Does for the hub what the hub cannot do itself. */
+  async #serve(
+    request: Request,
+    options: {pusher: Pusher; puller: Puller; store?: Store | undefined},
+  ): Promise<unknown> {
+    if ('push' in request) {
+      return options.pusher(request.push);
+    }
+    if ('pull' in request) {
+      return options.puller(request.pull);
+    }
+    const store = options.store;
+    if (!store) {
+      throw new Error('this tab has no store');
+    }
+    if ('get' in request) {
+      return withRead(store, read =>
+        Promise.all(request.get.map(key => read.get(key))),
+      );
+    }
+    return withWrite(store, async write => {
+      const applied = ((await write.get(FENCE)) as number | undefined) ?? 0;
+      if (request.seq <= applied) {
+        // The hub gave up on this tab and another one already did this, or
+        // more. Doing it now would undo what came after.
+        return;
+      }
+      for (const [key, value] of request.put) {
+        await write.put(key, value);
+      }
+      for (const key of request.del) {
+        await write.del(key);
+      }
+      await write.put(FENCE, request.seq);
+    });
   }
 
   /** Tells the hub the user is looking at this tab. */

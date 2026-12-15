@@ -7,7 +7,8 @@ import {start} from './server.ts';
 const {chromium} = createRequire(import.meta.url)('playwright');
 const samples = Number(process.env.SAMPLES ?? 5);
 const only = process.env.ONLY;
-const systems = ['replicache', 'prototype'] as const;
+// `proxied` is the prototype with its store in the tab instead of the worker.
+const systems = ['replicache', 'prototype', 'proxied'] as const;
 type System = (typeof systems)[number];
 type Times = Record<string, number>;
 
@@ -40,7 +41,11 @@ async function scenario(
   if (only && !title.includes(only)) {
     return;
   }
-  const bySystem = {replicache: [] as Times[], prototype: [] as Times[]};
+  const bySystem = {
+    replicache: [] as Times[],
+    prototype: [] as Times[],
+    proxied: [] as Times[],
+  };
   results[title] = bySystem;
   for (const system of systems) {
     const fixed = await setup?.(system);
@@ -60,6 +65,8 @@ async function scenario(
 
 const seeded = new Map<System, Promise<string>>();
 function stored100k(system: System): Promise<string> {
+  // The same stored data, read by the worker itself or through the tab.
+  system = system === 'proxied' ? 'prototype' : system;
   let name = seeded.get(system);
   if (!name) {
     name = inPage<string>(
@@ -116,12 +123,14 @@ const cell = (times: Times[], part: string) => {
 };
 
 console.log(`Median ms (min–max), ${samples} samples\n`);
-console.log('| Scenario | Part | Replicache | Prototype |');
-console.log('|---|---|---|---|');
-for (const [title, {replicache, prototype}] of Object.entries(results)) {
+console.log('| Scenario | Part | Replicache | Prototype | Prototype, store in tab |');
+console.log('|---|---|---|---|---|');
+for (const [title, {replicache, prototype, proxied}] of Object.entries(
+  results,
+)) {
   for (const part of Object.keys(replicache[0])) {
     console.log(
-      `| ${title} | ${part} | ${cell(replicache, part)} | ${cell(prototype, part)} |`,
+      `| ${title} | ${part} | ${cell(replicache, part)} | ${cell(prototype, part)} | ${cell(proxied, part)} |`,
     );
   }
 }
