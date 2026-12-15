@@ -1,46 +1,39 @@
+import type {TableSchema} from '../../zero-schema/src/table-schema.ts';
 import {
+  idOf,
   randomID,
   type Down,
-  type Entry,
+  type JSONValue,
   type Message,
-  type Port,
-  type Puller,
   type Mutation,
-  type PullResponse,
-  type Pusher,
+  type MutationResult,
+  type Port,
   type Query,
+  type Row,
+  type RowPatch,
   type Up,
 } from './protocol.ts';
-import type {LogEntry, Meta, Storage} from './storage.ts';
-import {Tabs} from './tabs.ts';
+import type {LogEntry, Meta, PatchOp, Storage} from './storage.ts';
 
 export type HubOptions = {
-  schemaVersion?: string | undefined;
-  /** Delay before pushing, so a burst of mutations goes out as one request. */
+  /** How the hub reaches the server. `zeroLink` is the one there is. */
+  link: MakeLink;
+  /** Delay before pushing, so a burst of mutations goes out as one message. */
   pushDelay?: number | undefined;
-  pullInterval?: number | null | undefined;
-  /** First retry delay after a failed sync. Doubles up to 64x. */
+  /** First delay after a failure. Doubles up to 64x. */
   retryDelay?: number | undefined;
-  /**
-   * How to reach the server from where the hub runs. Without one, the hub
-   * asks a tab to call the function the app gave it there.
-   */
-  pusher?: Pusher | undefined;
-  puller?: Puller | undefined;
-  /** Replaces pushing and pulling altogether, say by a socket. */
-  link?: MakeLink | undefined;
-  /** How long a tab gets to answer a push or pull before another is asked. */
-  requestTimeout?: number | undefined;
-  /** Pass the one a `ProxyStore` uses, so that both ask the same tabs. */
-  tabs?: Tabs | undefined;
   /** Resolves once the tab holding the Web Lock `lockName` is gone. */
   whenGone?: ((lockName: string) => Promise<unknown>) | undefined;
 };
 
 /** What the hub has learned from the server, to apply as one step. */
-export type Update = PullResponse & {
+export type Update = {
+  cookie: JSONValue;
+  lastMutationIDChanges: Record<string, number>;
+  patch: RowPatch[];
   /** Changes to the set of queries whose rows the snapshot holds. */
-  got?: ({op: 'put' | 'del'; hash: string} | {op: 'clear'})[] | undefined;
+  got: ({op: 'put' | 'del'; hash: string} | {op: 'clear'})[];
+  results: MutationResult[];
 };
 
 /** What a link sees of the hub. Everything is as of the moment it is read. */
@@ -51,55 +44,48 @@ export type LinkHost = {
   readonly clientIDs: string[];
   /** What any tab wants synced, by hash. */
   readonly queries: Map<string, Query>;
+  /** The token a tab gave last. */
+  readonly auth: string | undefined;
+  /** Resolves once the update is stored and the tabs have been told. */
   apply(update: Update): Promise<void>;
-  /** Asks for `sync` to be called soon. */
-  wake(): void;
+  /**
+   * Asks for `sync` to be called: soon, or if something `failed`, after a
+   * delay that grows with every failure in a row.
+   */
+  wake(failed?: boolean): void;
+  /** The server refused `auth`. The tabs are told, and one may have another. */
+  needsAuth(message: string): void;
 };
 
 /** How the hub and the server keep each other up to date. */
 export type Link = {
   /**
-   * Called when the hub has, or may have, something for the server, and now
-   * and then. A link that polls also fetches here. If it throws, the hub
-   * calls it again later, waiting longer each time.
+   * Called when the hub has, or may have, something for the server. If it
+   * throws, the hub calls it again later.
    */
   sync(): Promise<void>;
   close(): void;
 };
 export type MakeLink = (host: LinkHost) => Link;
 
-/** Replicache's way: push what is pending, then pull. */
-const pollLink =
-  (push: Pusher, pull: Puller, schemaVersion: string): MakeLink =>
-  host => ({
-    async sync() {
-      const {clientGroupID, cookie} = host.meta;
-      const common = {profileID: 'prototype', clientGroupID, schemaVersion};
-      const mutations = host.pending;
-      if (mutations.length > 0) {
-        await push({...common, pushVersion: 1, mutations});
-      }
-      await host.apply(await pull({...common, pullVersion: 1, cookie}));
-    },
-    close() {},
-  });
-
 type TabPort = Port<Down, Up>;
 
+export const rowKey = (table: string, id: string) => `e/${table}/${id}`;
+
 /**
- * The one owner of storage and of the order of things for a database. It
- * runs in a SharedWorker, or in-process where there is only ever one "tab".
- * It decides when to push and pull, and has one tab at a time do it.
+ * The one owner of a database: of its storage, of the order of mutations and
+ * of the connection to zero-cache. It runs in a SharedWorker, or in-process
+ * where there is only ever one context.
  *
- * It never runs a mutator. Its state is the last server snapshot (in storage
- * only), a cookie, and an ordered log of pending mutations. Tabs read the
- * rows they need from it and derive what they show from exactly that, so all
- * of them agree.
+ * It never runs a mutator or a query, so it needs none of the app's code.
+ * Its state is the last server snapshot (in storage only), a cookie, and an
+ * ordered log of pending mutations. A tab gets the snapshot once, when it
+ * connects, and every change after that in the order it was committed.
  */
 export class Hub {
   readonly #storage: Storage;
+  readonly #tables: Record<string, TableSchema>;
   readonly #options: HubOptions;
-  readonly #tabs: Tabs;
   readonly #link: Link;
   /** Per tab: its client ID and what it wants synced. */
   readonly #clients = new Map<TabPort, {id: string; queries: Map<string, Query>}>();
@@ -108,13 +94,13 @@ export class Hub {
   readonly #ports = new Set<TabPort>();
   #meta!: Meta;
   #log: LogEntry[] = [];
-  /** Counts the pulls applied since this hub started. */
-  #version = 0;
+  #auth: string | undefined;
+  /** What the server said when it refused `#auth`. */
+  #needsAuth: string | undefined;
 
-  /** Everything waits for storage to load, which can itself need a tab. */
+  /** Storage writes and broadcasts, one at a time, after storage loaded. */
   #tail: Promise<unknown>;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #interval: ReturnType<typeof setInterval> | undefined;
   #syncing = false;
   #syncAgain = false;
   #failures = 0;
@@ -122,21 +108,16 @@ export class Hub {
   /** Storage is loaded. Until then there are no pending mutations to count. */
   readonly ready: Promise<void>;
 
-  constructor(storage: Storage, options: HubOptions = {}) {
+  constructor(
+    storage: Storage,
+    tables: Record<string, TableSchema>,
+    options: HubOptions,
+  ) {
     this.#storage = storage;
+    this.#tables = tables;
     this.#options = options;
-    const tabs = options.tabs ?? new Tabs(options.requestTimeout);
-    this.#tabs = tabs;
-    const makeLink =
-      options.link ??
-      pollLink(
-        options.pusher ?? (async push => void (await tabs.request({push}))),
-        options.puller ??
-          (pull => tabs.request({pull}) as Promise<PullResponse>),
-        options.schemaVersion ?? '',
-      );
     const hub = this;
-    this.#link = makeLink({
+    this.#link = options.link({
       get meta() {
         return hub.#meta;
       },
@@ -151,14 +132,24 @@ export class Hub {
           [...hub.#clients.values()].flatMap(client => [...client.queries]),
         );
       },
-      apply: update => this.#serial(() => this.#applyPull(update)),
-      wake: () => this.#schedule(0),
+      get auth() {
+        return hub.#auth;
+      },
+      apply: update => this.#serial(() => this.#apply(update)),
+      wake: (failed = false) => {
+        if (failed) {
+          this.#retry();
+        } else {
+          this.#failures = 0;
+          this.#schedule(0);
+        }
+      },
+      needsAuth: message => {
+        this.#needsAuth = message;
+        this.#broadcast({type: 'needsAuth', message});
+      },
     });
     this.#tail = this.ready = this.#load();
-    const {pullInterval = 60_000} = options;
-    if (pullInterval !== null) {
-      this.#interval = setInterval(() => this.#schedule(0), pullInterval);
-    }
   }
 
   async #load(): Promise<void> {
@@ -178,17 +169,29 @@ export class Hub {
     port.onmessage = ({data}: Message<Up>) => {
       switch (data.type) {
         case 'hello':
-          // At once, not in line: loading storage may be waiting for a tab.
-          this.#tabs.add(port);
           this.#clients.set(port, {id: data.clientID, queries: new Map()});
+          if (data.auth !== undefined) {
+            this.#setAuth(data.auth);
+          }
+          // In line, so that the rows, what is pending and every change
+          // that follows are one consistent history for the tab.
           void this.#serial(async () => {
+            for (const table of Object.keys(this.#tables)) {
+              const entries = await this.#storage.scan(rowKey(table, ''));
+              if (entries.length > 0) {
+                const rows = entries.map(entry => entry[1] as Row);
+                port.postMessage({type: 'rows', table, rows});
+              }
+            }
             port.postMessage({
               type: 'init',
               clientGroupID: this.#meta.clientGroupID,
-              version: this.#version,
               pending: this.#log.map(e => e.mutation),
               got: [...this.#got],
             });
+            if (this.#needsAuth !== undefined) {
+              port.postMessage({type: 'needsAuth', message: this.#needsAuth});
+            }
             this.#ports.add(port);
             this.#schedule(0);
           });
@@ -199,7 +202,6 @@ export class Hub {
           }
           break;
         case 'mutate':
-          this.#tabs.touch(port);
           void this.#serial(async () => {
             // Durable before any tab is told about it, the sender included.
             this.#log.push(await this.#storage.append(data.mutation));
@@ -214,32 +216,11 @@ export class Hub {
           this.#schedule(0);
           break;
         }
-        case 'pull':
-          this.#schedule(0);
+        case 'auth':
+          this.#setAuth(data.auth);
           break;
-        case 'read': {
-          const {id, key, prefix = ''} = data;
-          // In line with pulls, so `version` is the one the rows are from.
-          void this.#serial(async () => {
-            let entries: Entry[];
-            if (key === undefined) {
-              entries = await this.#storage.scan(prefix);
-            } else {
-              const value = await this.#storage.get(key);
-              entries = value === undefined ? [] : [[key, value]];
-            }
-            port.postMessage({type: 'rows', id, version: this.#version, entries});
-          });
-          break;
-        }
         case 'bye':
           this.#remove(port);
-          break;
-        case 'active':
-          this.#tabs.touch(port);
-          break;
-        case 'response':
-          this.#tabs.respond(data);
           break;
       }
     };
@@ -248,9 +229,16 @@ export class Hub {
   close(): void {
     this.#closed = true;
     clearTimeout(this.#timer);
-    clearInterval(this.#interval);
     this.#link.close();
     this.#ports.clear();
+  }
+
+  #setAuth(auth: string | undefined): void {
+    if (auth !== this.#auth) {
+      this.#auth = auth;
+      this.#needsAuth = undefined;
+      this.#schedule(0);
+    }
   }
 
   /**
@@ -264,7 +252,6 @@ export class Hub {
   }
 
   #remove(port: TabPort): void {
-    this.#tabs.remove(port);
     if (this.#clients.delete(port)) {
       // The server may want to know, and what only that tab wanted is off.
       this.#schedule(0);
@@ -288,6 +275,11 @@ export class Hub {
     }, delay);
   }
 
+  #retry(): void {
+    const delay = this.#options.retryDelay ?? 1000;
+    this.#schedule(delay * 2 ** Math.min(this.#failures++, 6));
+  }
+
   async #sync(): Promise<void> {
     if (this.#syncing) {
       this.#syncAgain = true;
@@ -301,19 +293,33 @@ export class Hub {
         await this.#serial(() => {});
         await this.#link.sync();
       } while (this.#syncAgain && !this.#closed);
-      this.#failures = 0;
     } catch {
-      const delay = this.#options.retryDelay ?? 1000;
-      this.#schedule(delay * 2 ** Math.min(this.#failures++, 6));
+      this.#retry();
     } finally {
       this.#syncing = false;
     }
   }
 
-  async #applyPull(update: Update): Promise<void> {
-    const {cookie, lastMutationIDChanges, patch} = update;
+  #toStorage(patch: RowPatch[]): PatchOp[] {
+    return patch.map(op => {
+      if (op.op === 'clear') {
+        return op;
+      }
+      const {primaryKey} = this.#tables[op.table];
+      return op.op === 'put'
+        ? {
+            op: 'put',
+            key: rowKey(op.table, idOf(primaryKey, op.row)),
+            value: op.row as JSONValue,
+          }
+        : {op: 'del', key: rowKey(op.table, idOf(primaryKey, op.id))};
+    });
+  }
+
+  async #apply(update: Update): Promise<void> {
+    const {cookie, lastMutationIDChanges, patch, results} = update;
     const got = new Set(this.#got);
-    for (const op of update.got ?? []) {
+    for (const op of update.got) {
       if (op.op === 'clear') {
         got.clear();
       } else if (op.op === 'put') {
@@ -327,26 +333,27 @@ export class Hub {
     const isConfirmed = ({mutation: {clientID, id}}: LogEntry) =>
       id <= (lastMutationIDChanges[clientID] ?? 0);
     const confirmed = this.#log.filter(isConfirmed).map(e => e.seq);
-    if (
-      this.#closed ||
-      (patch.length === 0 &&
-        confirmed.length === 0 &&
-        !gotChanged &&
-        JSON.stringify(cookie) === JSON.stringify(this.#meta.cookie))
-    ) {
+    if (this.#closed) {
       return;
     }
     const meta = {...this.#meta, cookie};
-    await this.#storage.applyPull(patch, meta, confirmed);
+    await this.#storage.applyPull(this.#toStorage(patch), meta, confirmed);
     this.#meta = meta;
     this.#log = this.#log.filter(e => !isConfirmed(e));
-    this.#version++;
     this.#got = got;
-    this.#broadcast({
-      type: 'sync',
-      patch,
-      lastMutationIDChanges,
-      ...(gotChanged ? {got: [...got]} : {}),
-    });
+    if (
+      patch.length > 0 ||
+      confirmed.length > 0 ||
+      results.length > 0 ||
+      gotChanged
+    ) {
+      this.#broadcast({
+        type: 'sync',
+        patch,
+        lastMutationIDChanges,
+        results,
+        ...(gotChanged ? {got: [...got]} : {}),
+      });
+    }
   }
 }

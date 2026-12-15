@@ -1,0 +1,23 @@
+{
+  "name": "zero-sw-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "ln -sfn zero-sw-prototype/node_modules ../node_modules",
+    "check": "tsc",
+    "test": "node --test test/zero.test.ts test/storage.test.ts test/in-process.test.ts",
+    "build": "esbuild test/browser/page.ts src/worker.ts test/browser/custom-store.ts --bundle --format=esm --outdir=test/browser/out",
+    "test:browser": "npm run build && node test/browser.test.ts"
+  },
+  "devDependencies": {
+    "@badrap/valita": "0.5.5",
+    "@rocicorp/lock": "^2.0.2",
+    "@rocicorp/logger": "6.1.0",
+    "@types/node": "^22",
+    "@types/ws": "^8.18.2",
+    "compare-utf8": "^0.2.3",
+    "esbuild": "^0.25.0",
+    "typescript": "~7.0.2",
+    "ws": "^8.23.2"
+  }
+}

@@ -1,5 +1,4 @@
 import type {ChangeDesiredQueriesMessage} from '../../zero-protocol/src/change-desired-queries.ts';
-import type {ClientSchema} from '../../zero-protocol/src/client-schema.ts';
 import {
   encodeSecProtocols,
   type InitConnectionMessage,
@@ -15,8 +14,13 @@ import {
 import {PROTOCOL_VERSION} from '../../zero-protocol/src/protocol-version.ts';
 import type {PushMessage} from '../../zero-protocol/src/push.ts';
 import type {UpQueriesPatch} from '../../zero-protocol/src/queries-patch.ts';
+import type {UpdateAuthMessage} from '../../zero-protocol/src/update-auth.ts';
+import {clientSchemaFrom} from '../../zero-schema/src/builder/schema-builder.ts';
+import {serverToClient, type NameMapper} from '../../zero-schema/src/name-mapper.ts';
+import type {TableSchema} from '../../zero-schema/src/table-schema.ts';
+import type {Schema} from '../../zero-types/src/schema.ts';
 import type {Link, LinkHost, MakeLink, Update} from './hub.ts';
-import {randomID, type JSONValue, type PatchOp, type Query} from './protocol.ts';
+import {randomID, type JSONValue, type Query, type Row} from './protocol.ts';
 
 /** The part of WebSocket this uses. */
 export type Socket = {
@@ -28,30 +32,17 @@ export type Socket = {
   onerror: (() => void) | null;
 };
 
-/** Rows live under the keys zero-client gives them, `e/<table>/<id>`. */
-export const rowKey = (tableName: string, id: JSONValue | undefined) =>
-  `e/${tableName}/${String(id)}`;
-
-type Row = Record<string, JSONValue | undefined>;
-
-/**
- * The key of a row whose primary key columns are in `row`. With more than
- * one column zero-client hashes them; this does not, so those keys differ.
- */
-const keyOf = (tableName: string, primaryKey: readonly string[], row: Row) =>
-  rowKey(
-    tableName,
-    primaryKey.length === 1
-      ? row[primaryKey[0]]
-      : JSON.stringify(primaryKey.map(column => row[column])),
-  );
-
 type Up =
   | InitConnectionMessage
   | ChangeDesiredQueriesMessage
   | DeleteClientsMessage
   | PushMessage
+  | ['ackMutationResponses', {clientID: string; id: number}]
+  | UpdateAuthMessage
   | PingMessage;
+
+/** The server refused the token, as opposed to anything else going wrong. */
+const AUTH_ERRORS = new Set(['Unauthorized', 'AuthInvalidated']);
 
 type Poke = {
   start: PokeStartBody;
@@ -62,21 +53,21 @@ type Poke = {
 };
 
 /**
- * Zero's way: one WebSocket for the client group, owned by the hub. The hub
- * is one more client to the server, with its own ID. It wants the union of
- * what the tabs want, and sends the mutations of all of them, each under
- * the ID of the tab that made it. What the server sends is applied once,
- * by the hub, for all tabs.
+ * The one WebSocket to zero-cache for a client group, owned by the hub. The
+ * hub is one more client to the server, with its own ID. It wants the union
+ * of what the tabs want, and sends the mutations of all of them, each under
+ * the ID of the tab that made it. What the server sends is applied once, by
+ * the hub, for all tabs.
+ *
+ * The server names tables and columns its way. Everything on this side of
+ * the link has the app's names.
  */
 export const zeroLink =
   (options: {
     /** For example `wss://zero.example.com`. */
     server: string;
-    /**
-     * The tables and columns the app knows. zero-cache wants it from a
-     * client that has no data yet. Without it rows are keyed by `id`.
-     */
-    clientSchema?: ClientSchema | undefined;
+    /** `schema.tables` of the app's Zero schema. */
+    tables: Record<string, TableSchema>;
     open?: ((url: string, protocol: string) => Socket) | undefined;
     connectTimeout?: number | undefined;
     /**
@@ -88,13 +79,17 @@ export const zeroLink =
   (host: LinkHost): Link => {
     const {
       server,
-      clientSchema,
+      tables,
       open = (url, protocol) => new WebSocket(url, protocol) as Socket,
       connectTimeout = 10_000,
       pingInterval = 5_000,
     } = options;
     const clientID = randomID();
+    const {clientSchema} = clientSchemaFrom({tables} as unknown as Schema);
+    const names = serverToClient(tables);
     let closed = false;
+    /** The token the server refused, in a box: no token is a token too. */
+    let refused: {auth: string | undefined} | undefined;
 
     /** What the server knows from this connection. */
     type Connection = {
@@ -103,11 +98,15 @@ export const zeroLink =
       mutations: Map<string, number>;
       /** What was asked for, as JSON by hash. */
       queries: Map<string, string>;
+      /** The token the server has. */
+      auth: string | undefined;
       /** The cookie the next poke has to start from. */
       cookie: JSONValue;
       poke: Poke | undefined;
       /** Whether anything arrived since the last ping. */
       heard: boolean;
+      /** Whether the server has answered with more than `connected`. */
+      healthy: boolean;
       pinger: ReturnType<typeof setInterval>;
     };
     let connection: Connection | undefined;
@@ -136,6 +135,7 @@ export const zeroLink =
     function connect(): Promise<Connection> {
       return (connecting ??= new Promise((resolve, reject) => {
         const {clientGroupID, cookie} = host.meta;
+        const {auth} = host;
         const url = new URL(`/sync/v${PROTOCOL_VERSION}/connect`, server);
         url.searchParams.set('clientID', clientID);
         url.searchParams.set('clientGroupID', clientGroupID);
@@ -144,9 +144,8 @@ export const zeroLink =
         // The hub makes no mutations of its own.
         url.searchParams.set('lmid', '0');
         url.searchParams.set('wsid', randomID());
-        // The header is where zero-client puts its auth token, and
-        // zero-cache refuses a connection without it. There is no token.
-        const socket = open(url.href, encodeSecProtocols(undefined, undefined));
+        // zero-cache refuses a connection without this header, token or not.
+        const socket = open(url.href, encodeSecProtocols(undefined, auth));
         socket.binaryType = 'arraybuffer';
         const timer = setTimeout(() => socket.close(), connectTimeout);
         let pinger: ReturnType<typeof setInterval> | undefined;
@@ -175,7 +174,7 @@ export const zeroLink =
               {
                 desiredQueriesPatch: toPatch(new Map(), queries),
                 // Only needed, and only accepted, before the first data.
-                ...(cookie === null && clientSchema ? {clientSchema} : {}),
+                ...(cookie === null ? {clientSchema} : {}),
                 // Hubs before this one had other IDs. Leaving them out is
                 // what lets the server drop what only they asked for.
                 activeClients: [clientID, ...host.clientIDs],
@@ -197,14 +196,20 @@ export const zeroLink =
               socket,
               mutations: new Map(),
               queries,
+              auth,
               cookie,
               poke: undefined,
               heard: true,
+              healthy: false,
               pinger,
             };
             resolve(connection);
           } else if (connection?.socket === socket) {
             receive(connection, type, body);
+          } else if (type === 'error') {
+            // Refused before it began.
+            onError(body, auth);
+            socket.close();
           }
         };
         let ended = false;
@@ -220,16 +225,27 @@ export const zeroLink =
           clearInterval(pinger);
           connecting = undefined;
           if (connection?.socket === socket) {
+            const {healthy} = connection;
             connection = undefined;
-            // Not for a failed connect: the hub hears of that from `sync`
-            // and waits before it tries again.
+            // Not for a failed connect: the hub hears of that from `sync`.
+            // A connection that never got anywhere counts as a failure
+            // too, or a server that takes it and then refuses what is sent
+            // would be asked again at once, forever.
             if (!closed) {
-              host.wake();
+              host.wake(!healthy);
             }
           }
           reject(new Error('socket closed'));
         };
       }));
+    }
+
+    function onError(body: unknown, auth: string | undefined): void {
+      const {kind, message} = body as {kind: string; message: string};
+      if (AUTH_ERRORS.has(kind)) {
+        refused = {auth};
+        host.needsAuth(message);
+      }
     }
 
     function receive(c: Connection, type: string, body: unknown): void {
@@ -253,22 +269,42 @@ export const zeroLink =
             break;
           }
           c.cookie = end.cookie;
+          c.healthy = true;
           // In the order received: the hub applies one at a time.
           const update = toUpdate(
             poke.chunks.length > 0 ? decode(poke.chunks) : poke.parts,
             end.cookie,
-            clientSchema,
+            names,
           );
           void host.apply(update).then(() => {
+            if (closed) {
+              return;
+            }
+            // The results are with the tabs now, and no tab that is gone
+            // will ask for one. The server can drop them.
+            const last = new Map<string, number>();
+            for (const {clientID, id} of update.results) {
+              last.set(clientID, Math.max(id, last.get(clientID) ?? 0));
+            }
+            if (connection === c) {
+              for (const [clientID, id] of last) {
+                send(c.socket, ['ackMutationResponses', {clientID, id}]);
+              }
+            }
             // Confirmed mutations may have been the last of a tab that is
             // gone, which `sync` tells the server.
-            if (!closed && Object.keys(update.lastMutationIDChanges).length > 0) {
+            if (Object.keys(update.lastMutationIDChanges).length > 0) {
               host.wake();
             }
           });
           break;
         }
+        case 'pong':
+          c.healthy = true;
+          break;
         case 'error':
+          c.healthy = false;
+          onError(body, c.auth);
           c.socket.close();
           break;
       }
@@ -276,8 +312,21 @@ export const zeroLink =
 
     return {
       async sync() {
+        if (refused) {
+          if (refused.auth === host.auth) {
+            // Until a tab has another token there is nothing to try.
+            return;
+          }
+          refused = undefined;
+        }
         const c = await connect();
         const {clientGroupID} = host.meta;
+
+        const {auth} = host;
+        if (auth !== c.auth && auth !== undefined) {
+          send(c.socket, ['updateAuth', {auth}]);
+          c.auth = auth;
+        }
 
         const unsent = host.pending.filter(
           m => m.id > (c.mutations.get(m.clientID) ?? 0),
@@ -340,36 +389,49 @@ function decode(chunks: Uint8Array[]): PokePartBody[] {
 function toUpdate(
   parts: PokePartBody[],
   cookie: JSONValue,
-  clientSchema: ClientSchema | undefined,
+  names: NameMapper,
 ): Update {
-  const lastMutationIDChanges: Record<string, number> = {};
-  const patch: PatchOp[] = [];
-  const got: NonNullable<Update['got']> = [];
+  const update: Update = {
+    cookie,
+    lastMutationIDChanges: {},
+    patch: [],
+    got: [],
+    results: [],
+  };
   for (const part of parts) {
-    Object.assign(lastMutationIDChanges, part.lastMutationIDChanges);
-    got.push(...(part.gotQueriesPatch ?? []));
+    Object.assign(update.lastMutationIDChanges, part.lastMutationIDChanges);
+    update.got.push(...(part.gotQueriesPatch ?? []));
+    for (const op of part.mutationsPatch ?? []) {
+      // A `del` says the server dropped a result, which nobody here keeps.
+      if (op.op === 'put') {
+        const {id, result} = op.mutation;
+        update.results.push({clientID: id.clientID, id: id.id, result});
+      }
+    }
     for (const op of part.rowsPatch ?? []) {
       if (op.op === 'clear') {
-        patch.push({op: 'clear'});
+        update.patch.push({op: 'clear'});
         continue;
       }
-      const primaryKey = clientSchema
-        ? clientSchema.tables[op.tableName]?.primaryKey
-        : ['id'];
-      if (!primaryKey) {
+      const table = names.tableNameIfKnown(op.tableName);
+      if (table === undefined) {
         // A table the app does not know, as zero-client skips them.
         continue;
       }
       switch (op.op) {
         case 'put':
-          patch.push({
+          update.patch.push({
             op: 'put',
-            key: keyOf(op.tableName, primaryKey, op.value as Row),
-            value: op.value as JSONValue,
+            table,
+            row: names.row(op.tableName, op.value) as Row,
           });
           break;
         case 'del':
-          patch.push({op: 'del', key: keyOf(op.tableName, primaryKey, op.id)});
+          update.patch.push({
+            op: 'del',
+            table,
+            id: names.row(op.tableName, op.id) as Row,
+          });
           break;
         case 'update':
           // Needs the row as it is. zero-cache has the op in its protocol
@@ -378,5 +440,5 @@ function toUpdate(
       }
     }
   }
-  return {cookie, lastMutationIDChanges, patch, got};
+  return update;
 }

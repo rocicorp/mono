@@ -1,3 +1,8 @@
+import type {AST} from '../../zero-protocol/src/ast.ts';
+import type {Row} from '../../zero-protocol/src/data.ts';
+import type {MutationResponse} from '../../zero-protocol/src/push.ts';
+import type {TableSchema} from '../../zero-schema/src/table-schema.ts';
+
 export type JSONValue =
   | null
   | string
@@ -6,7 +11,10 @@ export type JSONValue =
   | JSONValue[]
   | {[key: string]: JSONValue};
 
-/** Same shape as Replicache's MutationV1, so the push wire format is unchanged. */
+/** A row, with the columns named as the app's schema names them. */
+export type {Row};
+
+/** A call of a custom mutator. The server gets `name` and `args`. */
 export type Mutation = {
   clientID: string;
   id: number;
@@ -15,111 +23,82 @@ export type Mutation = {
   timestamp: number;
 };
 
-export type PatchOp =
-  | {op: 'put'; key: string; value: JSONValue}
-  | {op: 'del'; key: string}
+/** What the server said about one mutation, beyond confirming it. */
+export type MutationResult = {
+  clientID: string;
+  id: number;
+  result: MutationResponse['result'];
+};
+
+/** A change to the server snapshot. `id` has the primary key columns. */
+export type RowPatch =
+  | {op: 'put'; table: string; row: Row}
+  | {op: 'del'; table: string; id: Row}
   | {op: 'clear'};
 
-export type Entry = [key: string, value: JSONValue];
-
-/** Replicache's push and pull protocol, version 1, unchanged. */
-export type PushRequest = {
-  pushVersion: 1;
-  schemaVersion: string;
-  profileID: string;
-  clientGroupID: string;
-  mutations: Mutation[];
-};
-
-export type PullRequest = {
-  pullVersion: 1;
-  schemaVersion: string;
-  profileID: string;
-  clientGroupID: string;
-  cookie: JSONValue;
-};
-
-export type PullResponse = {
-  cookie: JSONValue;
-  lastMutationIDChanges: Record<string, number>;
-  patch: PatchOp[];
-};
-
-export type Request =
-  | {push: PushRequest}
-  | {pull: PullRequest}
-  /** One read transaction on the tab's store. Answered with the values. */
-  | {get: string[]}
-  /**
-   * One write transaction on the tab's store. `seq` grows with every write
-   * the hub makes. A tab that gets a write late, after the hub gave up on it
-   * and went on with another tab, must not apply it: the store remembers the
-   * highest `seq` it took and skips anything at or below it.
-   */
-  | {seq: number; put: [key: string, value: JSONValue][]; del: string[]};
-
-/**
- * Something a tab wants the server to keep in sync, for servers that sync
- * queries, not everything. `hash` identifies it; the rest is for the server.
- */
+/** Something a tab wants synced, as zero-cache takes it. */
 export type Query = {
   hash: string;
+  /** A query the app's server knows by name. */
   name?: string;
-  args?: JSONValue[];
-  /**
-   * How long, in ms, the server keeps the query's rows once no tab wants it.
-   * zero-cache keeps them five minutes if this is not given.
-   */
+  args?: readonly JSONValue[];
+  /** Or, for apps that still send ZQL: the query itself. */
+  ast?: AST;
+  /** How long, in ms, zero-cache keeps the rows once no tab wants them. */
   ttl?: number;
 };
 
-export type Pusher = (request: PushRequest) => Promise<void>;
-export type Puller = (request: PullRequest) => Promise<PullResponse>;
+/**
+ * What the hub has to know about the database. It is data, so that it can
+ * be sent to a worker, and the hub needs nothing else of the app.
+ */
+export type HubConfig = {
+  /** Names the database. Zero puts the user ID and the storage key in it. */
+  name: string;
+  /** For example `wss://zero.example.com`. */
+  server: string;
+  /** `schema.tables` of the app's Zero schema. */
+  tables: Record<string, TableSchema>;
+};
 
 /** Tab -> hub. */
 export type Up =
-  | {type: 'hello'; clientID: string; lockName?: string | undefined}
+  | {
+      type: 'hello';
+      clientID: string;
+      lockName?: string | undefined;
+      auth?: string | undefined;
+    }
   /** Changes what this tab wants synced. What all tabs want is the union. */
   | {type: 'queries'; put?: Query[]; del?: string[]}
   | {type: 'mutate'; mutation: Mutation}
-  | {type: 'pull'}
-  | {type: 'bye'}
-  /** Asks for one row by `key`, or else for all rows with `prefix`. */
-  | {type: 'read'; id: number; key?: string; prefix?: string}
-  /** The user is looking at this tab: a good one to run requests in. */
-  | {type: 'active'}
-  /** The outcome of a `request`. */
-  | {type: 'response'; id: number; result?: unknown; error?: string};
+  /** A new token, for the one connection all tabs share. */
+  | {type: 'auth'; auth: string | undefined}
+  | {type: 'bye'};
 
 /** Hub -> tab. A port delivers these in the hub's canonical order. */
 export type Down =
+  /** Before `init`: all rows of a table in the server snapshot. */
+  | {type: 'rows'; table: string; rows: Row[]}
   | {
       type: 'init';
       clientGroupID: string;
-      version: number;
       pending: Mutation[];
       /** Hashes of the queries whose rows the snapshot holds. */
       got: string[];
     }
-  /**
-   * The answer to a `read`. It is not ordered with the other messages by the
-   * tab, so it says which `version` of the snapshot it was read from.
-   */
-  | {type: 'rows'; id: number; version: number; entries: Entry[]}
   | {type: 'mutation'; mutation: Mutation}
-  /**
-   * Asks the tab to do what only a tab can, because the app gave the tab the
-   * means: call its pusher or puller, or read or write its store.
-   */
-  | ({type: 'request'; id: number} & Request)
-  /** The snapshot moved to the next version. */
+  /** The snapshot moved on. */
   | {
       type: 'sync';
-      patch: PatchOp[];
+      patch: RowPatch[];
       lastMutationIDChanges: Record<string, number>;
+      results: MutationResult[];
       /** If it changed: all of what `init` has as `got`. */
       got?: string[];
-    };
+    }
+  /** The server refused the token. The hub waits for another. */
+  | {type: 'needsAuth'; message: string};
 
 /** The part of MessagePort both sides use. See also `localPorts`. */
 export type Port<Out, In> = {
@@ -188,3 +167,9 @@ export function randomID(): string {
   }
   return id;
 }
+
+/** The primary key columns of `row`, as a string that identifies the row. */
+export const idOf = (primaryKey: readonly string[], row: Row): string =>
+  primaryKey.length === 1
+    ? String(row[primaryKey[0]])
+    : JSON.stringify(primaryKey.map(column => row[column]));

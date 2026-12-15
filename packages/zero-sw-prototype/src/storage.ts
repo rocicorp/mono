@@ -1,7 +1,13 @@
 import type {Read, Store, Write} from '../../replicache/src/kv/store.ts';
 import {withRead, withWrite} from '../../replicache/src/with-transactions.ts';
 import {getSizeOfValue} from '../../shared/src/size-of-value.ts';
-import type {Entry, JSONValue, Mutation, PatchOp} from './protocol.ts';
+import type {JSONValue, Mutation} from './protocol.ts';
+
+export type Entry = [key: string, value: JSONValue];
+export type PatchOp =
+  | {op: 'put'; key: string; value: JSONValue}
+  | {op: 'del'; key: string}
+  | {op: 'clear'};
 
 export type Meta = {clientGroupID: string; cookie: JSONValue};
 export type LogEntry = {seq: number; mutation: Mutation};
@@ -20,8 +26,9 @@ const byKey = ([a]: Entry, [b]: Entry) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Everything the hub persists: the last server snapshot, one meta row, and
- * the ordered log of pending mutations. It is written through Replicache's
- * `Store` interface, so any `kvStore` an app passes today works here.
+ * the ordered log of pending mutations. It is written through the `Store`
+ * interface that Zero's `kvStore` option takes, so the stores there are
+ * (IndexedDB, memory, sqlite on React Native) work here.
  *
  * The snapshot is stored as pages of neighboring rows, because stores charge
  * per write far more than per byte. A directory, kept in memory and stored
@@ -37,7 +44,7 @@ export class Storage {
   /** The `seq` of every log entry there is, in order. */
   #seqs: number[] = [];
 
-  /** `pageBytes` is the same as the upper size of a Replicache B+tree chunk. */
+  /** `pageBytes` is the upper size of a B+tree chunk in today's storage. */
   constructor(store: Store, pageBytes = 16 * 1024) {
     this.#store = store;
     this.#pageBytes = pageBytes;
@@ -144,8 +151,6 @@ export class Storage {
           await write.del(pageKey(id));
         }
       }
-      // Read together: a proxied store sends what is asked for in one turn
-      // of the event loop as one request.
       const touched = [...opsByPage];
       const before = cleared
         ? []
