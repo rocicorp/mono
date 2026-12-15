@@ -46,7 +46,6 @@ export class Hub {
   readonly #ports = new Set<TabPort>();
   #meta: Meta;
   #log: LogEntry[];
-  #nextSeq: number;
   /** Counts the pulls applied since this hub started. */
   #version = 0;
 
@@ -77,7 +76,6 @@ export class Hub {
     this.#options = options;
     this.#meta = meta;
     this.#log = log;
-    this.#nextSeq = (log.at(-1)?.seq ?? 0) + 1;
     const {pullInterval = 60_000} = options;
     if (pullInterval !== null) {
       this.#interval = setInterval(() => this.#schedule(0), pullInterval);
@@ -110,10 +108,8 @@ export class Hub {
           break;
         case 'mutate':
           void this.#serial(async () => {
-            const entry = {seq: this.#nextSeq++, mutation: data.mutation};
             // Durable before any tab is told about it, the sender included.
-            await this.#storage.append(entry);
-            this.#log.push(entry);
+            this.#log.push(await this.#storage.append(data.mutation));
             this.#broadcast({type: 'mutation', mutation: data.mutation});
             this.#schedule(this.#options.pushDelay ?? 10);
           });

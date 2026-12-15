@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import {MessageChannel} from 'node:worker_threads';
 import {afterEach, test} from 'node:test';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {MemStore} from '../../replicache/src/kv/mem-store.ts';
 import {Backend} from '../demo/backend.ts';
 import {mutators} from '../demo/mutators.ts';
 import {
   Hub,
-  MemKV,
   Storage,
   Rep,
   type Down,
@@ -36,8 +36,8 @@ class CountingStorage extends Storage {
 /** One browser profile: a backend, storage, a hub and any number of tabs. */
 class World {
   readonly backend = new Backend();
-  readonly kv = new MemKV();
-  storage = new CountingStorage(this.kv);
+  readonly store = new MemStore(`test${Math.random()}`);
+  storage = new CountingStorage(this.store);
   /** The last value each tab's subscriptions delivered. */
   readonly shown = new Map<Tab, {k?: Entry[]; list?: JSONValue}>();
   readonly tabs = new Set<Tab>();
@@ -64,7 +64,7 @@ class World {
 
   async openHub() {
     // A new worker knows only what the old one wrote.
-    this.storage = new CountingStorage(this.kv);
+    this.storage = new CountingStorage(this.store);
     this.hub = await Hub.open(this.storage, {
       pushURL: 'push',
       pullURL: 'pull',

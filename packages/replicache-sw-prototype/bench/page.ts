@@ -12,7 +12,8 @@ import {
   jsonObjectTestData,
 } from '../../shared/src/test-data.ts';
 import {connect} from '../src/browser.ts';
-import {IDBKV, Storage, type JSONValue, type WriteTx} from '../src/mod.ts';
+import {IDBStore} from '../../replicache/src/kv/idb-store.ts';
+import {Storage, type JSONValue, type WriteTx} from '../src/mod.ts';
 
 type Times = Record<string, number>;
 
@@ -72,7 +73,7 @@ function seen(rep: Rep, key: string, want?: unknown): Promise<void> {
 }
 
 async function seedPrototype(name: string, numKeys: number) {
-  const storage = new Storage(await IDBKV.open(`rep:${name}`));
+  const storage = new Storage(new IDBStore(`rep:${name}`));
   await storage.load();
   const values = jsonArrayTestData(numKeys, 1024);
   await storage.applyPull(
@@ -259,4 +260,15 @@ async function pull(
   return {visible: visible - start, durable: now() - start};
 }
 
-Object.assign(window, {bench: {seed, startup, rebase, crossTab, pull}});
+async function split(name: string) {
+  const t0 = now();
+  const rep = await prototype(name);
+  const t1 = now();
+  await rep.query(() => Promise.resolve());
+  const t2 = now();
+  await rep.query(tx => read100(tx as unknown as Tx, 100000));
+  const t3 = now();
+  await rep.query(tx => read100(tx as unknown as Tx, 100000));
+  return {connect: t1 - t0, ready: t2 - t1, read100: t3 - t2, again: now() - t3};
+}
+Object.assign(window, {bench: {seed, startup, rebase, crossTab, pull, split, seedPrototype}});
