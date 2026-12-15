@@ -98,8 +98,56 @@ the hub's `connect` and `#applyPull`) is around 150 lines.
 - Chromium: the same through a real SharedWorker and IndexedDB, plus the lock
   bookkeeping.
 
-Not shown: any performance claim, any browser other than Chromium, and Chrome
-on Android in particular.
+Not shown: any browser other than Chromium, and Chrome on Android in particular.
+
+## Measurements
+
+`bench/build.sh && node bench/run.ts` runs the same scenarios against
+Replicache, bundled from `../replicache/src` in production mode with the
+upstream benchmarks' `ReplicachePerfTest` settings, and against the prototype.
+Headless Chromium, one fresh page per sample, a local HTTP server for pulls,
+4 cores. One machine, one run of 5 samples: read the ratios, not the digits.
+
+Median ms (min–max), 5 samples
+
+| Scenario | Part | Replicache | Prototype |
+|---|---|---|---|
+| startup, read 100 of 100,000 stored | first | 74 (56–99) | 4099 (3949–4167) |
+| startup, read 100 of 100,000 stored | second | 40 (37–54) | 4140 (3613–4858) |
+| startup, scan 111 of 100,000 stored | first | 36 (35–36) | 3905 (3717–5040) |
+| startup, scan 111 of 100,000 stored | second | 20 (18–23) | 3603 (3379–4293) |
+| pull that rebases 1,000 pending mutations | total | 52 (47–57) | 10 (7.4–12) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | total | 150 (148–185) | 3.1 (2.1–3.3) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 35 (31–59) | 2.6 (1.9–3.1) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 76 (67–110) | 0.0 (0.0–0.0) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 42 (40–46) | 0.3 (0.2–1.1) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | total | 628 (547–843) | 21 (18–28) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 72 (64–110) | 21 (17–28) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 429 (360–536) | 0.0 (0.0–0.0) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 123 (114–198) | 0.3 (0.1–0.4) |
+| pull 1000 new 1 KB values | visible | 44 (38–47) | 103 (95–108) |
+| pull 1000 new 1 KB values | durable | 91 (71–101) | 103 (95–108) |
+| pull 10000 new 1 KB values | visible | 283 (281–350) | 961 (877–1089) |
+| pull 10000 new 1 KB values | durable | 551 (494–682) | 961 (877–1089) |
+
+- **Startup is 50 to 180 times slower.** The hub reads all 100,000 rows and
+  clones them to the tab. A second tab pays the same, since the hub keeps no
+  copy in memory. Replicache loads only the chunks it touches. This settles
+  cost 1 below: the whole-snapshot-per-tab variant is not usable at this
+  size, and lazy loading has to stay.
+- **Applying a pull is 1.1 to 1.7 times slower until durable**, and 2 to 3
+  times slower until visible. One IndexedDB row per key costs more than a few
+  B+tree chunks, and the patch is cloned to every tab.
+- **Cross-tab delivery is 30 to 50 times faster**, because nothing is
+  persisted or refreshed. Replicache's `mutate` column is slower mostly
+  because it writes a B+tree where the prototype writes a `Map`; that part is
+  not the architecture. The `persist` and `deliver` columns are.
+- **The rebase is 5 times faster**, for the same `Map` reason. It shows
+  replaying into an overlay is not a new cost, nothing more.
+
+The upstream numbers for persist and refresh have no counterpart, and
+populate, scan, subscriptions and indexes were not measured, since they run
+in the tab on a data structure the prototype does not have.
 
 ## Costs and open questions
 
