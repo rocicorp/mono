@@ -78,6 +78,43 @@ export type SnapshotUpdate = {
 };
 
 /**
+ * Identifies one state of the rows the store holds. The store makes it up and
+ * everything else only passes it on and compares it with `===`: two are the
+ * same state exactly when they are equal.
+ */
+export type RowsVersion = string;
+
+/**
+ * One change to the rows the IVM sources hold, as the store tells the sources
+ * about it. `table` is a table of the client schema or a synced aggregate
+ * table, and the rows have every column, named as the client names them (the
+ * rows of an aggregate table as the server sent them).
+ *
+ * - `add`: `rows`, at least one, are new rows of `table`. They are given to
+ *   the source as one batch and in this order, and the source may reorder
+ *   the array: whoever makes the change gives the array away with it.
+ * - `remove`: `row` is no longer a row of `table`.
+ * - `edit`: `oldRow` became `row`.
+ */
+export type RowChange =
+  | {
+      readonly type: 'add';
+      readonly table: string;
+      readonly rows: Row[];
+    }
+  | {
+      readonly type: 'remove';
+      readonly table: string;
+      readonly row: Row;
+    }
+  | {
+      readonly type: 'edit';
+      readonly table: string;
+      readonly row: Row;
+      readonly oldRow: Row;
+    };
+
+/**
  * What the client reads from its local store apart from rows, the state the
  * server syncs about queries and mutations, and how the server snapshot gets
  * into the store. The modules that need this use this interface and do not

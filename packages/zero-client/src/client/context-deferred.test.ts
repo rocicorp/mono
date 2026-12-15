@@ -10,6 +10,7 @@ import {resolver} from '../../../shared/src/resolver.ts';
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
 import {newQuery} from '../../../zql/src/query/query-impl.ts';
+import {rowChangesFromKeyDiffs} from './client-store-test-utils.ts';
 import {
   ZeroContext,
   type AddCustomQuery,
@@ -71,7 +72,11 @@ test('pipelines are ready once marked ready', () => {
   expect(context.pipelinesReady).toBe(false);
   context.markPipelinesReady();
   expect(context.pipelinesReady).toBe(true);
-  context.processChanges(undefined, 'h1' as Hash, [add('e1', 'one')]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([add('e1', 'one')]),
+  );
   const view = context.materialize(newQuery(schema, 't1'));
   expect(view.data).toMatchObject([{id: 'e1'}]);
   view.destroy();
@@ -88,10 +93,11 @@ test('views materialized while deferred hydrate when pipelines become ready', ()
 
   // The replica is loaded into the sources. No pipeline is connected, so the
   // view does not change yet.
-  context.processChanges(undefined, 'h1' as Hash, [
-    add('e1', 'one'),
-    add('e2', 'two'),
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([add('e1', 'one'), add('e2', 'two')]),
+  );
   expect(view.data).toEqual([]);
   expect(listener).toHaveBeenCalledTimes(1);
 
@@ -103,7 +109,11 @@ test('views materialized while deferred hydrate when pipelines become ready', ()
   expect(listener).toHaveBeenCalledTimes(2);
 
   // The attached pipeline receives later changes incrementally.
-  context.processChanges('h1' as Hash, 'h2' as Hash, [add('e3', 'three')]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([add('e3', 'three')]),
+  );
   expect(view.data).toMatchObject([{id: 'e1'}, {id: 'e2'}, {id: 'e3'}]);
   expect(listener).toHaveBeenCalledTimes(3);
 
@@ -112,7 +122,11 @@ test('views materialized while deferred hydrate when pipelines become ready', ()
 
 test('markPipelinesReady is idempotent and materialize after it is immediate', () => {
   const {context, batchCalls} = newContext();
-  context.processChanges(undefined, 'h1' as Hash, [add('e1', 'one')]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([add('e1', 'one')]),
+  );
   context.markPipelinesReady();
   const batches = batchCalls();
   context.markPipelinesReady();
@@ -130,7 +144,11 @@ test('a view destroyed while deferred is not hydrated', () => {
   view.addListener(listener);
   view.destroy();
 
-  context.processChanges(undefined, 'h1' as Hash, [add('e1', 'one')]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([add('e1', 'one')]),
+  );
   context.markPipelinesReady();
   expect(listener).toHaveBeenCalledTimes(1);
   expect(view.data).toEqual([]);
@@ -156,13 +174,17 @@ test('a deferred pipeline that fails at attach is logged and does not strand the
   // A diff for a table the schema does not know poisons the source branch, so
   // rebuilding the pipeline at attach time fails.
   expect(() =>
-    context.processChanges(undefined, 'h1' as Hash, [
-      {
-        key: `${ENTITIES_KEY_PREFIX}nosuch/e1`,
-        op: 'add',
-        newValue: {id: 'e1'},
-      },
-    ]),
+    context.processChanges(
+      undefined,
+      'h1' as Hash,
+      rowChangesFromKeyDiffs([
+        {
+          key: `${ENTITIES_KEY_PREFIX}nosuch/e1`,
+          op: 'add',
+          newValue: {id: 'e1'},
+        },
+      ]),
+    ),
   ).toThrow();
 
   expect(() => context.markPipelinesReady()).not.toThrow();
@@ -204,10 +226,11 @@ describe('hydratePendingPipelines', () => {
 
   function loaded() {
     const c = newContext();
-    c.context.processChanges(undefined, 'h1' as Hash, [
-      add('e1', 'one'),
-      add('e2', 'two'),
-    ]);
+    c.context.processChanges(
+      undefined,
+      'h1' as Hash,
+      rowChangesFromKeyDiffs([add('e1', 'one'), add('e2', 'two')]),
+    );
     return c;
   }
 
@@ -349,7 +372,11 @@ describe('hydratePendingPipelines', () => {
     context.materialize(newQuery(schema, 't1').limit(1));
     const {done, step} = sliced(context);
     expect(() =>
-      context.processChanges('h1' as Hash, 'h2' as Hash, [add('e3', 'three')]),
+      context.processChanges(
+        'h1' as Hash,
+        'h2' as Hash,
+        rowChangesFromKeyDiffs([add('e3', 'three')]),
+      ),
     ).toThrow('while pipelines are being hydrated');
     await step();
     await done;

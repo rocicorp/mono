@@ -1,3 +1,4 @@
+import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
 import type {PokeInternal} from '../../../replicache/src/impl.ts';
 import type {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
 import type {
@@ -6,10 +7,15 @@ import type {
 } from '../../../replicache/src/transactions.ts';
 import type {NameMapper} from '../../../zero-schema/src/name-mapper.ts';
 import type {Schema} from '../../../zero-types/src/schema.ts';
-import type {ClientStore, MutationTransaction} from './client-store.ts';
+import type {
+  ClientStore,
+  MutationTransaction,
+  RowChange,
+} from './client-store.ts';
 import {
   ReplicacheClientStore,
   ReplicacheMutationTransaction,
+  rowChangesFromDiffs,
   snapshotUpdateToPoke,
 } from './replicache-client-store.ts';
 import {mergePokes} from './zero-poke-handler.ts';
@@ -94,4 +100,13 @@ export function testMutationTransaction(
   schema: Schema,
 ): MutationTransaction {
   return new ReplicacheMutationTransaction(tx, schema);
+}
+
+/**
+ * The row changes for tests that say what the IVM sources get as the diffs of
+ * the keys Replicache stores the rows at, ordered by key: what the Replicache
+ * adapter makes of `diffs` when Replicache reports them.
+ */
+export function rowChangesFromKeyDiffs(diffs: NoIndexDiff): RowChange[] {
+  return rowChangesFromDiffs(diffs);
 }

@@ -1,15 +1,28 @@
-import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
+import type {
+  InternalDiff,
+  InternalDiffOperation,
+  NoIndexDiff,
+} from '../../../replicache/src/btree/node.ts';
+import type {LazyStore} from '../../../replicache/src/dag/lazy-store.ts';
+import type {Read, Store} from '../../../replicache/src/dag/store.ts';
+import {readFromHash} from '../../../replicache/src/db/read.ts';
+import * as FormatVersion from '../../../replicache/src/format-version-enum.ts';
+import {parse as parseHash, type Hash} from '../../../replicache/src/hash.ts';
 import type {
   PatchOperationInternal,
   PokeInternal,
 } from '../../../replicache/src/impl.ts';
 import type {PatchOperation} from '../../../replicache/src/patch-operation.ts';
 import type {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
+import type {ZeroReadOptions} from '../../../replicache/src/replicache-options.ts';
+import {diffBinarySearch} from '../../../replicache/src/subscriptions.ts';
+import {diff, type DiffsMap} from '../../../replicache/src/sync/diff.ts';
 import {
   zeroData,
   type WriteTransaction,
   type WriteTransactionImpl,
 } from '../../../replicache/src/transactions.ts';
+import {using, withRead} from '../../../replicache/src/with-transactions.ts';
 import {assert, unreachable} from '../../../shared/src/asserts.ts';
 import {must} from '../../../shared/src/must.ts';
 import * as v from '../../../shared/src/valita.ts';
@@ -26,6 +39,7 @@ import type {
   GotQueryChange,
   MutationResultChange,
   MutationTransaction,
+  RowChange,
   SnapshotUpdate,
   TableRow,
 } from './client-store.ts';
@@ -35,6 +49,8 @@ import {
   desiredQueriesPrefixForClient,
   GOT_QUERIES_KEY_PREFIX,
   MUTATIONS_KEY_PREFIX,
+  ROW_KEY_PREFIXES,
+  sourceNameFromKey,
   toDesiredQueriesKey,
   toGotQueriesKey,
   toMutationResponseKey,
@@ -436,4 +452,181 @@ function rowsPatchOpToReplicachePatchOp(
     default:
       unreachable(op);
   }
+}
+
+/**
+ * The changes to the rows the IVM sources hold that `diffs`, the diffs of
+ * the keys of two Replicache commits ordered by key, are: those of the
+ * aggregate rows under `a/`, then those of the table rows under `e/`, each in
+ * key order. Diffs of other keys are left out.
+ *
+ * A run of `add` diffs of one table becomes one `add` change with the rows
+ * of the run, so that a source that is still empty gets them as one batch.
+ * Nothing can render until the rows that are read at startup have been
+ * through here, which is one such run per table: there this makes one pass
+ * over the rows, to collect them, and no object per row.
+ */
+export function rowChangesFromDiffs(diffs: NoIndexDiff): RowChange[] {
+  const changes: RowChange[] = [];
+  for (const prefix of ROW_KEY_PREFIXES) {
+    for (
+      let i = diffBinarySearch(diffs, prefix, diff => diff.key);
+      i < diffs.length;
+      i++
+    ) {
+      const diff = diffs[i];
+      const {key} = diff;
+      if (!key.startsWith(prefix)) {
+        break;
+      }
+      const table = sourceNameFromKey(key);
+      switch (diff.op) {
+        case 'del':
+          changes.push({type: 'remove', table, row: diff.oldValue as Row});
+          break;
+        case 'add': {
+          // The source's own prefix: the key up to the slash after its name.
+          const sourcePrefix = key.slice(
+            0,
+            key.indexOf('/', prefix.length) + 1,
+          );
+          const rows = takeAddsForSource(diffs, i, sourcePrefix);
+          i += rows.length - 1;
+          changes.push({type: 'add', table, rows});
+          break;
+        }
+        case 'change':
+          changes.push({
+            type: 'edit',
+            table,
+            row: diff.newValue as Row,
+            oldRow: diff.oldValue as Row,
+          });
+          break;
+      }
+    }
+  }
+  return changes;
+}
+
+/**
+ * Returns the rows of the run of `add` diffs under `prefix` (a source's key
+ * prefix, e.g. `e/issue/`) that starts at `start`. Diffs are ordered by key so
+ * a table's rows are contiguous.
+ */
+function takeAddsForSource(
+  diffs: NoIndexDiff,
+  start: number,
+  prefix: string,
+): Row[] {
+  const rows: Row[] = [];
+  for (let i = start; i < diffs.length; i++) {
+    const diff = diffs[i];
+    if (diff.op !== 'add' || !diff.key.startsWith(prefix)) {
+      break;
+    }
+    rows.push(diff.newValue as Row);
+  }
+  return rows;
+}
+
+/**
+ * Advances `branch`, which has no rows yet, to the rows of the commit `hash`
+ * of `store`.
+ */
+export async function initFromStore(
+  branch: IVMSourceBranch,
+  hash: Hash,
+  store: Store,
+) {
+  branch.advance(
+    undefined,
+    hash,
+    rowChangesFromDiffs(await readRowDiffs(store, hash)),
+  );
+}
+
+/**
+ * An `add` diff for each row at `hash` that the IVM sources hold: the table
+ * rows under `e/` and the aggregate rows under `a/`, in key order.
+ *
+ * Nothing can render until this returns, and it reads both ranges to their
+ * end, so it visits the tree rather than scanning it. See `BTreeRead.visit`.
+ */
+export async function readRowDiffs(
+  store: Store,
+  hash: Hash,
+): Promise<InternalDiffOperation[]> {
+  const diffs: InternalDiffOperation[] = [];
+  await withRead(store, async dagRead => {
+    const {map} = await readFromHash(hash, dagRead, FormatVersion.Latest);
+    for (const prefix of ROW_KEY_PREFIXES) {
+      // Indexed and not destructured: this runs once per row, and
+      // destructuring the entry measured about 15ns slower per row on Hermes.
+      await map.visit(prefix, true, entry => {
+        const key = entry[0];
+        if (!key.startsWith(prefix)) {
+          return false;
+        }
+        diffs.push({op: 'add', key, newValue: entry[1]});
+        return true;
+      });
+    }
+  });
+  return diffs;
+}
+
+/**
+ * A fork of `branch` that has the rows of the commit `desiredHead` of
+ * `store`. The version of a branch is the hash of the commit it has the rows
+ * of: when that is not `desiredHead` already, the fork gets the changes
+ * between the two commits.
+ */
+export function forkToHead(
+  branch: IVMSourceBranch,
+  store: LazyStore,
+  desiredHead: Hash,
+  readOptions?: ZeroReadOptions,
+): Promise<IVMSourceBranch> {
+  return branch.forkToHead(desiredHead, async head => {
+    const diffs = await computeDiffs(
+      parseHash(head),
+      desiredHead,
+      store,
+      readOptions,
+    );
+    return diffs ? rowChangesFromDiffs(diffs) : [];
+  });
+}
+
+async function computeDiffs(
+  startHash: Hash,
+  endHash: Hash,
+  store: LazyStore,
+  readOptions: ZeroReadOptions | undefined,
+): Promise<InternalDiff | undefined> {
+  const readFn = (dagRead: Read) =>
+    diff(
+      startHash,
+      endHash,
+      dagRead,
+      {
+        shouldComputeDiffs: () => true,
+        shouldComputeDiffsForIndex(_name) {
+          return false;
+        },
+      },
+      FormatVersion.Latest,
+    );
+
+  let diffs: DiffsMap;
+  if (readOptions?.openLazySourceRead) {
+    diffs = await using(store.read(readOptions.openLazySourceRead), readFn);
+  } else if (readOptions?.openLazyRead) {
+    diffs = await readFn(readOptions.openLazyRead);
+  } else {
+    diffs = await withRead(store, readFn);
+  }
+
+  return diffs.get('');
 }

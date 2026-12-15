@@ -25,6 +25,7 @@ import {Join} from '../../../zql/src/ivm/join.ts';
 import {MemorySource} from '../../../zql/src/ivm/memory-source.ts';
 import {refCountSymbol} from '../../../zql/src/ivm/view-apply-change.ts';
 import {schema as issueSchema} from '../../../zql/src/query/test/test-schemas.ts';
+import {rowChangesFromKeyDiffs} from './client-store-test-utils.ts';
 import {
   ZeroContext,
   type AddCustomQuery,
@@ -158,24 +159,28 @@ test('processChanges', () => {
     ]),
   );
 
-  context.processChanges(undefined, 'ahash' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}t1/e1`,
-      op: 'add',
-      newValue: {id: 'e1', name: 'name1'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}t1/e2`,
-      op: 'add',
-      newValue: {id: 'e2', name: 'name2'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}t1/e1`,
-      op: 'change',
-      oldValue: {id: 'e1', name: 'name1'},
-      newValue: {id: 'e1', name: 'name1.1'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'ahash' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}t1/e1`,
+        op: 'add',
+        newValue: {id: 'e1', name: 'name1'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}t1/e2`,
+        op: 'add',
+        newValue: {id: 'e2', name: 'name2'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}t1/e1`,
+        op: 'change',
+        oldValue: {id: 'e1', name: 'name1'},
+        newValue: {id: 'e1', name: 'name1.1'},
+      },
+    ]),
+  );
 
   expect(out.pushes).toEqual([
     {type: 'add', node: {row: {id: 'e1', name: 'name1'}, relationships: {}}},
@@ -230,24 +235,28 @@ test('processChanges wraps source updates with batchViewUpdates', () => {
   );
 
   expect(batchViewUpdatesCalls).toBe(0);
-  context.processChanges(undefined, 'ahash' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}t1/e1`,
-      op: 'add',
-      newValue: {id: 'e1', name: 'name1'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}t1/e2`,
-      op: 'add',
-      newValue: {id: 'e2', name: 'name2'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}t1/e1`,
-      op: 'change',
-      oldValue: {id: 'e1', name: 'name1'},
-      newValue: {id: 'e1', name: 'name1.1'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'ahash' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}t1/e1`,
+        op: 'add',
+        newValue: {id: 'e1', name: 'name1'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}t1/e2`,
+        op: 'add',
+        newValue: {id: 'e2', name: 'name2'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}t1/e1`,
+        op: 'change',
+        oldValue: {id: 'e1', name: 'name1'},
+        newValue: {id: 'e1', name: 'name1.1'},
+      },
+    ]),
+  );
   expect(batchViewUpdatesCalls).toBe(1);
 });
 
@@ -336,7 +345,11 @@ test('transactions', () => {
     ++transactions;
   });
 
-  context.processChanges(undefined, 'ahash' as Hash, changes);
+  context.processChanges(
+    undefined,
+    'ahash' as Hash,
+    rowChangesFromKeyDiffs(changes),
+  );
 
   expect(transactions).toEqual(1);
   const result = out.fetch({}).filter(n => n !== 'yield');
@@ -434,24 +447,32 @@ test('synced top-level aggregate (count) reads the server value, not a local cou
 
   // Server streams the count (it consumed the t1 rows; they never sync). The
   // synthetic row carries the singleton key, the value, and a stamped version.
-  context.processChanges(undefined, 'h1' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/0`,
-      op: 'add',
-      newValue: {_0_key: 0, _0_value: 42, ['_0_version']: '01'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/0`,
+        op: 'add',
+        newValue: {_0_key: 0, _0_value: 42, ['_0_version']: '01'},
+      },
+    ]),
+  );
   expect(view.data).toBe(42);
 
   // Server recomputes (e.g. a row was inserted upstream): 42 -> 43.
-  context.processChanges('h1' as Hash, 'h2' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/0`,
-      op: 'change',
-      oldValue: {_0_key: 0, _0_value: 42, ['_0_version']: '01'},
-      newValue: {_0_key: 0, _0_value: 43, ['_0_version']: '02'},
-    },
-  ]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/0`,
+        op: 'change',
+        oldValue: {_0_key: 0, _0_value: 42, ['_0_version']: '01'},
+        newValue: {_0_key: 0, _0_value: 43, ['_0_version']: '02'},
+      },
+    ]),
+  );
   expect(view.data).toBe(43);
 
   // The client holds zero `t1` rows the whole time — the count is purely the
@@ -558,31 +579,39 @@ test('synced relationship aggregate (count) reads the server per-parent value', 
   );
 
   // Parent issues sync as usual.
-  context.processChanges(undefined, 'h1' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/1`,
-      op: 'add',
-      newValue: {id: '1', title: 'a'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/2`,
-      op: 'add',
-      newValue: {id: '2', title: 'b'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/1`,
+        op: 'add',
+        newValue: {id: '1', title: 'a'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/2`,
+        op: 'add',
+        newValue: {id: '2', title: 'b'},
+      },
+    ]),
+  );
   // Per-issue counts stream to the synthetic table (issue 1 -> 3, issue 2 -> 0).
-  context.processChanges('h1' as Hash, 'h2' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
-      op: 'add',
-      newValue: {issueID: '1', _0_value: 3, ['_0_version']: '01'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/2`,
-      op: 'add',
-      newValue: {issueID: '2', _0_value: 0, ['_0_version']: '01'},
-    },
-  ]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
+        op: 'add',
+        newValue: {issueID: '1', _0_value: 3, ['_0_version']: '01'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/2`,
+        op: 'add',
+        newValue: {issueID: '2', _0_value: 0, ['_0_version']: '01'},
+      },
+    ]),
+  );
 
   // Strip the view's internal refcount Symbol(rc) added to list entries.
   const clean = (data: unknown) =>
@@ -602,14 +631,18 @@ test('synced relationship aggregate (count) reads the server per-parent value', 
   expect([...comments.connect([['id', 'asc']]).fetch({})]).toEqual([]);
 
   // Server recomputes issue 1: 3 -> 4.
-  context.processChanges('h2' as Hash, 'h3' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
-      op: 'change',
-      oldValue: {issueID: '1', _0_value: 3, ['_0_version']: '01'},
-      newValue: {issueID: '1', _0_value: 4, ['_0_version']: '02'},
-    },
-  ]);
+  context.processChanges(
+    'h2' as Hash,
+    'h3' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
+        op: 'change',
+        oldValue: {issueID: '1', _0_value: 3, ['_0_version']: '01'},
+        newValue: {issueID: '1', _0_value: 4, ['_0_version']: '02'},
+      },
+    ]),
+  );
   expect(clean(view.data)).toEqual([
     {id: '1', title: 'a', commentCount: 4},
     {id: '2', title: 'b', commentCount: 0},
@@ -671,18 +704,22 @@ test('synced relationship aggregate keyed by a server column name', () => {
     () => {},
   );
 
-  context.processChanges(undefined, 'h1' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/1`,
-      op: 'add',
-      newValue: {id: '1', title: 'a'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
-      op: 'add',
-      newValue: {issue_id: '1', _0_value: 3, ['_0_version']: '01'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/1`,
+        op: 'add',
+        newValue: {id: '1', title: 'a'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
+        op: 'add',
+        newValue: {issue_id: '1', _0_value: 3, ['_0_version']: '01'},
+      },
+    ]),
+  );
 
   expect(
     (view.data as ReadonlyArray<Record<string, unknown>>).map(r => ({
@@ -784,31 +821,39 @@ test('synced junction (many-to-many) aggregate (sum) reads the server value', ()
     () => {},
   );
 
-  context.processChanges(undefined, 'h1' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/1`,
-      op: 'add',
-      newValue: {id: '1', title: 'a'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/2`,
-      op: 'add',
-      newValue: {id: '2', title: 'b'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/1`,
+        op: 'add',
+        newValue: {id: '1', title: 'a'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/2`,
+        op: 'add',
+        newValue: {id: '2', title: 'b'},
+      },
+    ]),
+  );
   // Server-computed per-issue label-weight sums.
-  context.processChanges('h1' as Hash, 'h2' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
-      op: 'add',
-      newValue: {issueId: '1', _0_value: 30, ['_0_version']: '01'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/2`,
-      op: 'add',
-      newValue: {issueId: '2', _0_value: 5, ['_0_version']: '01'},
-    },
-  ]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
+        op: 'add',
+        newValue: {issueId: '1', _0_value: 30, ['_0_version']: '01'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/2`,
+        op: 'add',
+        newValue: {issueId: '2', _0_value: 5, ['_0_version']: '01'},
+      },
+    ]),
+  );
 
   const clean = (data: unknown) =>
     (data as ReadonlyArray<Record<string, unknown>>).map(r => ({
@@ -903,31 +948,39 @@ test('synced junction (many-to-many) count with a where reads the server value',
     () => {},
   );
 
-  context.processChanges(undefined, 'h1' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/1`,
-      op: 'add',
-      newValue: {id: '1', title: 'a'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}issue/2`,
-      op: 'add',
-      newValue: {id: '2', title: 'b'},
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/1`,
+        op: 'add',
+        newValue: {id: '1', title: 'a'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}issue/2`,
+        op: 'add',
+        newValue: {id: '2', title: 'b'},
+      },
+    ]),
+  );
   // Server-computed per-issue counts of 'bug'-named labels.
-  context.processChanges('h1' as Hash, 'h2' as Hash, [
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
-      op: 'add',
-      newValue: {issueId: '1', _0_value: 2, ['_0_version']: '01'},
-    },
-    {
-      key: `${ENTITIES_KEY_PREFIX}${aggTable}/2`,
-      op: 'add',
-      newValue: {issueId: '2', _0_value: 0, ['_0_version']: '01'},
-    },
-  ]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/1`,
+        op: 'add',
+        newValue: {issueId: '1', _0_value: 2, ['_0_version']: '01'},
+      },
+      {
+        key: `${ENTITIES_KEY_PREFIX}${aggTable}/2`,
+        op: 'add',
+        newValue: {issueId: '2', _0_value: 0, ['_0_version']: '01'},
+      },
+    ]),
+  );
 
   const clean = (data: unknown) =>
     (data as ReadonlyArray<Record<string, unknown>>).map(r => ({
@@ -989,7 +1042,7 @@ test('synced distinct reads the server rows under the client column names', () =
   context.processChanges(
     undefined,
     'h1' as Hash,
-    [add(row(null, 1)), add(row('u1', 2))].sort(byKey),
+    rowChangesFromKeyDiffs([add(row(null, 1)), add(row('u1', 2))].sort(byKey)),
   );
   const rows = [
     {ownerId: null, [refCountSymbol]: 1},
@@ -998,24 +1051,32 @@ test('synced distinct reads the server rows under the client column names', () =
   expect(view.data).toEqual(rows);
 
   // A count the server changes doesn't change what the view shows.
-  context.processChanges('h1' as Hash, 'h2' as Hash, [
-    {
-      key: aggregateRowKey(table, row('u1', 2)),
-      op: 'change',
-      oldValue: row('u1', 2),
-      newValue: row('u1', 1, '02'),
-    },
-  ]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: aggregateRowKey(table, row('u1', 2)),
+        op: 'change',
+        oldValue: row('u1', 2),
+        newValue: row('u1', 1, '02'),
+      },
+    ]),
+  );
   expect(view.data).toEqual(rows);
 
   // The server deletes the row of a value no row has any more.
-  context.processChanges('h2' as Hash, 'h3' as Hash, [
-    {
-      key: aggregateRowKey(table, row('u1', 1, '02')),
-      op: 'del',
-      oldValue: row('u1', 1, '02'),
-    },
-  ]);
+  context.processChanges(
+    'h2' as Hash,
+    'h3' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: aggregateRowKey(table, row('u1', 1, '02')),
+        op: 'del',
+        oldValue: row('u1', 1, '02'),
+      },
+    ]),
+  );
   expect(view.data).toEqual([rows[0]]);
 });
 
@@ -1056,22 +1117,30 @@ test('synced groupBy shows the value under the function name and follows it', ()
     ['_0_count']: 1,
     ['_0_version']: version,
   });
-  context.processChanges(undefined, 'h1' as Hash, [
-    {
-      key: aggregateRowKey(table, row('u1', 5)),
-      op: 'add',
-      newValue: row('u1', 5),
-    },
-  ]);
+  context.processChanges(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: aggregateRowKey(table, row('u1', 5)),
+        op: 'add',
+        newValue: row('u1', 5),
+      },
+    ]),
+  );
   expect(view.data).toEqual([{ownerId: 'u1', sum: 5, [refCountSymbol]: 1}]);
 
-  context.processChanges('h1' as Hash, 'h2' as Hash, [
-    {
-      key: aggregateRowKey(table, row('u1', 5)),
-      op: 'change',
-      oldValue: row('u1', 5),
-      newValue: row('u1', 8, '02'),
-    },
-  ]);
+  context.processChanges(
+    'h1' as Hash,
+    'h2' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        key: aggregateRowKey(table, row('u1', 5)),
+        op: 'change',
+        oldValue: row('u1', 5),
+        newValue: row('u1', 8, '02'),
+      },
+    ]),
+  );
   expect(view.data).toEqual([{ownerId: 'u1', sum: 8, [refCountSymbol]: 1}]);
 });

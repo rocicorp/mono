@@ -9,8 +9,13 @@ import type {
 } from '../../../replicache/src/replicache-options.ts';
 import {must} from '../../../shared/src/must.ts';
 import type {ZeroContext} from './context.ts';
-import {readRowDiffs, type IVMSourceBranch} from './ivm-branch.ts';
+import type {IVMSourceBranch} from './ivm-branch.ts';
 import type {MutationTracker} from './mutation-tracker.ts';
+import {
+  forkToHead,
+  readRowDiffs,
+  rowChangesFromDiffs,
+} from './replicache-client-store.ts';
 
 // Replicache doesn't support undefined auth tokens
 const REPLICACHE_NO_AUTH_TOKEN = '';
@@ -29,6 +34,11 @@ type TxData = {
   fork: () => TxData;
 };
 
+/**
+ * What Replicache calls to keep the IVM sources at its commits. This is where
+ * Replicache's terms become those of the sources: a commit hash is the
+ * version of the rows, and diffs of keys are changes to rows.
+ */
 export class ZeroRep implements ZeroOption {
   readonly #context: ZeroContext;
   readonly #ivmMain: IVMSourceBranch;
@@ -58,7 +68,7 @@ export class ZeroRep implements ZeroOption {
     const diffs = await readRowDiffs(store, hash);
     this.#store = store;
 
-    this.#context.processChanges(undefined, hash, diffs);
+    this.#context.processChanges(undefined, hash, rowChangesFromDiffs(diffs));
     // Pipelines for queries materialized before this point were deferred so
     // the replica above was loaded into the sources without fanning out to
     // them. Build and hydrate them now that the sources are populated,
@@ -78,9 +88,12 @@ export class ZeroRep implements ZeroOption {
       return;
     }
 
-    return this.#ivmMain
-      .forkToHead(must(this.#store), desiredHead, readOptions)
-      .then(branch => this.#makeTxData(branch));
+    return forkToHead(
+      this.#ivmMain,
+      must(this.#store),
+      desiredHead,
+      readOptions,
+    ).then(branch => this.#makeTxData(branch));
   };
 
   #makeTxData = (branch: IVMSourceBranch): TxData => ({
@@ -91,7 +104,11 @@ export class ZeroRep implements ZeroOption {
   });
 
   advance = (expectedHash: Hash, newHash: Hash, diffs: InternalDiff): void => {
-    this.#context.processChanges(expectedHash, newHash, diffs);
+    this.#context.processChanges(
+      expectedHash,
+      newHash,
+      rowChangesFromDiffs(diffs),
+    );
   };
 
   trackMutation(): MutationTrackingData {

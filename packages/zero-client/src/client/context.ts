@@ -1,6 +1,4 @@
 import type {LogContext} from '@rocicorp/logger';
-import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
-import type {Hash} from '../../../replicache/src/hash.ts';
 import {assert} from '../../../shared/src/asserts.ts';
 import {getBrowserGlobal} from '../../../shared/src/browser-env.ts';
 import type {DocumentVisibilityWatcher} from '../../../shared/src/document-visible.ts';
@@ -20,6 +18,7 @@ import type {
   CommitListener,
 } from '../../../zql/src/query/query-delegate.ts';
 import type {RunOptions} from '../../../zql/src/query/query.ts';
+import type {RowChange, RowsVersion} from './client-store.ts';
 import {type IVMSourceBranch} from './ivm-branch.ts';
 import {type QueryManager, UPDATE_SAMPLE_RATE} from './query-manager.ts';
 
@@ -316,9 +315,9 @@ export class ZeroContext extends QueryDelegateBase {
   }
 
   processChanges(
-    expectedHead: Hash | undefined,
-    newHead: Hash,
-    changes: NoIndexDiff,
+    expectedHead: RowsVersion | undefined,
+    newHead: RowsVersion,
+    changes: readonly RowChange[],
   ) {
     // Views hydrated so far would flush ahead of the rest of their batch.
     assert(

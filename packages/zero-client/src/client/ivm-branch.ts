@@ -1,18 +1,3 @@
-import type {
-  InternalDiff,
-  InternalDiffOperation,
-  NoIndexDiff,
-} from '../../../replicache/src/btree/node.ts';
-import type {LazyStore} from '../../../replicache/src/dag/lazy-store.ts';
-import {type Read, type Store} from '../../../replicache/src/dag/store.ts';
-import {readFromHash} from '../../../replicache/src/db/read.ts';
-import * as FormatVersion from '../../../replicache/src/format-version-enum.ts';
-import type {Hash} from '../../../replicache/src/hash.ts';
-import type {ZeroReadOptions} from '../../../replicache/src/replicache-options.ts';
-import {diffBinarySearch} from '../../../replicache/src/subscriptions.ts';
-import type {DiffsMap} from '../../../replicache/src/sync/diff.ts';
-import {diff} from '../../../replicache/src/sync/diff.ts';
-import {using, withRead} from '../../../replicache/src/with-transactions.ts';
 import {assert} from '../../../shared/src/asserts.ts';
 import {wrapIterable} from '../../../shared/src/iterables.ts';
 import {must} from '../../../shared/src/must.ts';
@@ -40,24 +25,20 @@ import {
 } from '../../../zql/src/ivm/aggregate.ts';
 import {MemorySource} from '../../../zql/src/ivm/memory-source.ts';
 import {consume} from '../../../zql/src/ivm/stream.ts';
-import {
-  aggregateRowKeyColumns,
-  ROW_KEY_PREFIXES,
-  ROW_VERSION_COLUMN,
-  sourceNameFromKey,
-} from './keys.ts';
+import {aggregateRowKeyColumns, ROW_VERSION_COLUMN} from './aggregate-rows.ts';
+import type {RowChange, RowsVersion} from './client-store.ts';
 
 import {
   makeSourceChangeEdit,
   makeSourceChangeRemove,
 } from '../../../zql/src/ivm/source.ts';
 /**
- * Replicache needs to rebase mutations onto different
- * commits of it's b-tree. These mutations can have reads
+ * The store needs to rebase mutations onto different
+ * versions of its rows. These mutations can have reads
  * in them and those reads must be run against the IVM sources.
  *
  * To ensure the reads get the correct state, the IVM
- * sources need to reflect the state of the commit
+ * sources need to reflect the state of the version
  * being rebased onto. `IVMSourceBranch` allows us to:
  * 1. fork the IVM sources
  * 2. patch them up to match the desired head
@@ -111,11 +92,11 @@ export class IVMSourceBranch {
   // getOrCreateAggregateSource.
   readonly #isFork: boolean;
   #advanceError: unknown;
-  hash: Hash | undefined;
+  #version: RowsVersion | undefined;
 
   constructor(
     tables: Record<string, TableSchema>,
-    hash?: Hash,
+    version?: RowsVersion,
     sources: Map<string, MemorySource | undefined> = new Map(),
     aggregateOptimism: Map<
       string,
@@ -127,7 +108,15 @@ export class IVMSourceBranch {
     this.#sources = sources;
     this.#aggregateOptimism = aggregateOptimism;
     this.#isFork = isFork;
-    this.hash = hash;
+    this.#version = version;
+  }
+
+  /**
+   * The version of the rows the sources hold, or `undefined` before the
+   * first {@link advance}.
+   */
+  get version(): RowsVersion | undefined {
+    return this.#version;
   }
 
   getSource(name: string): MemorySource | undefined {
@@ -167,7 +156,7 @@ export class IVMSourceBranch {
    * Get-or-create the synthetic source for a *relationship* aggregate
    * (`aggregate:<queryID>:<alias>`), whose shape (the correlation-key columns +
    * value) cannot be derived from the name. The query builder supplies the
-   * schema when a query materializes; {@link applyDiffs} supplies an inferred
+   * schema when a query materializes; {@link advance} supplies an inferred
    * one when persisted rows are replayed before the query re-materializes (e.g.
    * on reload). Idempotent — the first caller wins.
    */
@@ -270,21 +259,25 @@ export class IVMSourceBranch {
 
   /**
    * Mutates the current branch, advancing it to the new head
-   * by applying the given diffs.
+   * by applying the given changes, in order.
    */
-  advance(expectedHead: Hash | undefined, newHead: Hash, diffs: NoIndexDiff) {
+  advance(
+    expectedHead: RowsVersion | undefined,
+    newHead: RowsVersion,
+    changes: readonly RowChange[],
+  ) {
     this.#throwIfInvalid();
 
     assert(
-      this.hash === expectedHead,
+      this.#version === expectedHead,
       () =>
-        `Expected head must match the main head. Got: ${this.hash}, expected: ${expectedHead}`,
+        `Expected head must match the main head. Got: ${this.#version}, expected: ${expectedHead}`,
     );
 
     try {
-      applyDiffs(diffs, this);
+      applyRowChanges(changes, this);
       this.#releaseAggregateSources();
-      this.hash = newHead;
+      this.#version = newHead;
     } catch (e) {
       this.#advanceError = e;
       this.clear();
@@ -294,22 +287,25 @@ export class IVMSourceBranch {
 
   /**
    * Fork the branch and patch it up to match the desired head.
+   *
+   * @param changesFrom Called when the branch is not at `desiredHead`, with
+   *   the version it is at: the changes that take the rows from that version
+   *   to `desiredHead`.
    */
   async forkToHead(
-    store: LazyStore,
-    desiredHead: Hash,
-    readOptions?: ZeroReadOptions,
+    desiredHead: RowsVersion,
+    changesFrom: (head: RowsVersion) => Promise<readonly RowChange[]>,
   ): Promise<IVMSourceBranch> {
     this.#throwIfInvalid();
 
     const fork = this.fork();
 
-    if (fork.hash === desiredHead) {
+    if (fork.#version === desiredHead) {
       return fork;
     }
 
-    await patchBranch(desiredHead, store, fork, readOptions);
-    fork.hash = desiredHead;
+    applyRowChanges(await changesFrom(must(fork.#version)), fork);
+    fork.#version = desiredHead;
     return fork;
   }
 
@@ -326,7 +322,7 @@ export class IVMSourceBranch {
 
     return new IVMSourceBranch(
       this.#tables,
-      this.hash,
+      this.#version,
       new Map(
         wrapIterable(this.#sources.entries()).map(([name, source]) => [
           name,
@@ -341,172 +337,37 @@ export class IVMSourceBranch {
   }
 }
 
-export async function initFromStore(
-  branch: IVMSourceBranch,
-  hash: Hash,
-  store: Store,
-) {
-  branch.advance(undefined, hash, await readRowDiffs(store, hash));
-}
-
-/**
- * An `add` diff for each row at `hash` that the IVM sources hold: the table
- * rows under `e/` and the aggregate rows under `a/`, in key order.
- *
- * Nothing can render until this returns, and it reads both ranges to their
- * end, so it visits the tree rather than scanning it. See `BTreeRead.visit`.
- */
-export async function readRowDiffs(
-  store: Store,
-  hash: Hash,
-): Promise<InternalDiffOperation[]> {
-  const diffs: InternalDiffOperation[] = [];
-  await withRead(store, async dagRead => {
-    const {map} = await readFromHash(hash, dagRead, FormatVersion.Latest);
-    for (const prefix of ROW_KEY_PREFIXES) {
-      // Indexed and not destructured: this runs once per row, and
-      // destructuring the entry measured about 15ns slower per row on Hermes.
-      await map.visit(prefix, true, entry => {
-        const key = entry[0];
-        if (!key.startsWith(prefix)) {
-          return false;
-        }
-        diffs.push({op: 'add', key, newValue: entry[1]});
-        return true;
-      });
-    }
-  });
-  return diffs;
-}
-
-async function patchBranch(
-  desiredHead: Hash,
-  store: LazyStore,
-  fork: IVMSourceBranch,
-  readOptions: ZeroReadOptions | undefined,
-) {
-  const diffs = await computeDiffs(
-    must(fork.hash),
-    desiredHead,
-    store,
-    readOptions,
-  );
-  if (!diffs) {
-    return;
-  }
-  applyDiffs(diffs, fork);
-}
-
-async function computeDiffs(
-  startHash: Hash,
-  endHash: Hash,
-  store: LazyStore,
-  readOptions: ZeroReadOptions | undefined,
-): Promise<InternalDiff | undefined> {
-  const readFn = (dagRead: Read) =>
-    diff(
-      startHash,
-      endHash,
-      dagRead,
-      {
-        shouldComputeDiffs: () => true,
-        shouldComputeDiffsForIndex(_name) {
-          return false;
-        },
-      },
-      FormatVersion.Latest,
-    );
-
-  let diffs: DiffsMap;
-  if (readOptions?.openLazySourceRead) {
-    diffs = await using(store.read(readOptions.openLazySourceRead), readFn);
-  } else if (readOptions?.openLazyRead) {
-    diffs = await readFn(readOptions.openLazyRead);
-  } else {
-    diffs = await withRead(store, readFn);
-  }
-
-  return diffs.get('');
-}
-
-function applyDiffs(diffs: NoIndexDiff, branch: IVMSourceBranch) {
-  for (const prefix of ROW_KEY_PREFIXES) {
-    applyRowDiffs(diffs, prefix, branch);
-  }
-}
-
-/** Applies the diffs of the rows under `prefix`, `e/` or `a/`. */
-function applyRowDiffs(
-  diffs: NoIndexDiff,
-  prefix: string,
+function applyRowChanges(
+  changes: readonly RowChange[],
   branch: IVMSourceBranch,
 ) {
-  for (
-    let i = diffBinarySearch(diffs, prefix, diff => diff.key);
-    i < diffs.length;
-    i++
-  ) {
-    const diff = diffs[i];
-    const {key} = diff;
-    if (!key.startsWith(prefix)) {
-      break;
-    }
-    const name = sourceNameFromKey(key);
-    let source = branch.getSource(name);
-    if (!source && isAggregateTableName(name)) {
+  for (const change of changes) {
+    const {table} = change;
+    let source = branch.getSource(table);
+    if (!source && isAggregateTableName(table)) {
       // A relationship aggregate source isn't derivable from the name, so it
       // may not exist yet when persisted rows are replayed before the query
       // re-materializes (reload). Provision it from the row's own shape; the
       // builder will reuse this same source when the query materializes.
-      const row = (diff.op === 'del' ? diff.oldValue : diff.newValue) as Row;
+      const row = change.type === 'add' ? change.rows[0] : change.row;
       source = branch.getOrCreateAggregateSource(
-        name,
-        ...inferAggregateSchema(name, row),
+        table,
+        ...inferAggregateSchema(table, row),
       );
     }
     source = must(source);
-    switch (diff.op) {
-      case 'del':
-        consume(source.push(makeSourceChangeRemove(diff.oldValue as Row)));
+    switch (change.type) {
+      case 'remove':
+        consume(source.push(makeSourceChangeRemove(change.row)));
         break;
-      case 'add': {
-        // The source's own prefix: the key up to the slash after its name.
-        const sourcePrefix = key.slice(0, key.indexOf('/', prefix.length) + 1);
-        const rows = takeAddsForSource(diffs, i, sourcePrefix);
-        i += rows.length - 1;
-        source.pushAdds(rows);
+      case 'add':
+        source.pushAdds(change.rows);
         break;
-      }
-      case 'change':
-        consume(
-          source.push(
-            makeSourceChangeEdit(diff.newValue as Row, diff.oldValue as Row),
-          ),
-        );
+      case 'edit':
+        consume(source.push(makeSourceChangeEdit(change.row, change.oldRow)));
         break;
     }
   }
-}
-
-/**
- * Returns the rows of the run of `add` diffs under `prefix` (a source's key
- * prefix, e.g. `e/issue/`) that starts at `start`. Diffs are ordered by key so
- * a table's rows are contiguous.
- */
-function takeAddsForSource(
-  diffs: NoIndexDiff,
-  start: number,
-  prefix: string,
-): Row[] {
-  const rows: Row[] = [];
-  for (let i = start; i < diffs.length; i++) {
-    const diff = diffs[i];
-    if (diff.op !== 'add' || !diff.key.startsWith(prefix)) {
-      break;
-    }
-    rows.push(diff.newValue as Row);
-  }
-  return rows;
 }
 
 /**

@@ -5,8 +5,8 @@ import type {
   PrimaryKey,
   PrimaryKeyValueRecord,
 } from '../../../zero-protocol/src/primary-key.ts';
+import {aggregateRowKeyColumns} from './aggregate-rows.ts';
 import {
-  aggregateRowKeyColumns,
   toPrimaryKeyString as toPrimaryKeyStringImpl,
   toMutationResponseKey,
 } from './keys.ts';

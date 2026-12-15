@@ -10,9 +10,10 @@ import {
   type Label,
   type Revision,
 } from '../../../zql/src/query/test/test-schemas.ts';
-import {initFromStore, IVMSourceBranch, readRowDiffs} from './ivm-branch.ts';
+import {rowChangesFromKeyDiffs} from './client-store-test-utils.ts';
+import {IVMSourceBranch} from './ivm-branch.ts';
+import {forkToHead, initFromStore} from './replicache-client-store.ts';
 
-import type {InternalDiffOperation} from '../../../replicache/src/btree/node.ts';
 import type {FrozenJSONValue} from '../../../replicache/src/frozen-json.ts';
 import type {Hash} from '../../../replicache/src/hash.ts';
 import type {Diff} from '../../../replicache/src/sync/patch.ts';
@@ -108,47 +109,6 @@ test('fork', () => {
 let timestamp = 42;
 const lc = createSilentLogContext();
 describe('advance', () => {
-  test('initFromStore', async () => {
-    const branch = new IVMSourceBranch(schema.tables);
-    const {dagStore, syncHash} = await createDb(
-      [
-        [
-          `${ENTITIES_KEY_PREFIX}issue/sdf`,
-          {
-            id: 'sdf',
-            title: 'test',
-            description: 'test',
-            closed: false,
-            ownerId: null,
-            createdAt: 1743018138477,
-          },
-        ],
-      ],
-      timestamp++,
-    );
-    await initFromStore(branch, syncHash, dagStore);
-
-    expect([
-      ...must(branch.getSource('issue'))
-        .connect([['id', 'asc']])
-        .fetch({}),
-    ]).toMatchInlineSnapshot(`
-      [
-        {
-          "relationships": {},
-          "row": {
-            "closed": false,
-            "createdAt": 1743018138477,
-            "description": "test",
-            "id": "sdf",
-            "ownerId": null,
-            "title": "test",
-          },
-        },
-      ]
-    `);
-  });
-
   // test various cases of diff operations result in the correct state of the rebase branch
   type DiffCase = {
     name: string;
@@ -385,7 +345,7 @@ describe('advance', () => {
       );
       const head = await w.commit(SYNC_HEAD_NAME);
 
-      await branch.advance(syncHash, head, diffs);
+      await branch.advance(syncHash, head, rowChangesFromKeyDiffs(diffs));
       expect([
         ...must(branch.getSource('issue'))
           .connect([['id', 'asc']])
@@ -409,24 +369,28 @@ describe('advance', () => {
 
     let originalError: unknown;
     try {
-      branch.advance(undefined, 'head1' as Hash, [
-        {
-          op: 'add',
-          key: `${ENTITIES_KEY_PREFIX}users/u1`,
-          newValue: {id: 'u1', name: 'Alice'},
-        },
-        {
-          op: 'change',
-          key: `${ENTITIES_KEY_PREFIX}users/u1`,
-          oldValue: {id: 'u1', name: 'Alice'},
-          newValue: {id: 'u1', name: 'Alicia'},
-        },
-        {
-          op: 'add',
-          key: `${ENTITIES_KEY_PREFIX}users/u1`,
-          newValue: {id: 'u1', name: 'Alice'},
-        },
-      ]);
+      branch.advance(
+        undefined,
+        'head1' as Hash,
+        rowChangesFromKeyDiffs([
+          {
+            op: 'add',
+            key: `${ENTITIES_KEY_PREFIX}users/u1`,
+            newValue: {id: 'u1', name: 'Alice'},
+          },
+          {
+            op: 'change',
+            key: `${ENTITIES_KEY_PREFIX}users/u1`,
+            oldValue: {id: 'u1', name: 'Alice'},
+            newValue: {id: 'u1', name: 'Alicia'},
+          },
+          {
+            op: 'add',
+            key: `${ENTITIES_KEY_PREFIX}users/u1`,
+            newValue: {id: 'u1', name: 'Alice'},
+          },
+        ]),
+      );
     } catch (e) {
       originalError = e;
     }
@@ -455,7 +419,7 @@ describe('advance', () => {
       expect(e).toBe(originalError);
     }
 
-    await expect(branch.forkToHead(dagStore, 'head2' as Hash)).rejects.toBe(
+    await expect(forkToHead(branch, dagStore, 'head2' as Hash)).rejects.toBe(
       originalError,
     );
   });
@@ -494,12 +458,16 @@ test('advance bulk loads empty sources and matches per-row pushes', () => {
   const bulk = new IVMSourceBranch(tables);
   // u3 does not exist: the edit must still go through push and fail, showing
   // the bulk run stopped at the first non-add.
-  expect(() => bulk.advance(undefined, 'h' as Hash, diffs.slice())).toThrow(
-    'Row not found',
-  );
+  expect(() =>
+    bulk.advance(undefined, 'h' as Hash, rowChangesFromKeyDiffs(diffs.slice())),
+  ).toThrow('Row not found');
 
   const bulk2 = new IVMSourceBranch(tables);
-  bulk2.advance(undefined, 'h' as Hash, diffs.slice(0, 5));
+  bulk2.advance(
+    undefined,
+    'h' as Hash,
+    rowChangesFromKeyDiffs(diffs.slice(0, 5)),
+  );
 
   const pushed = new IVMSourceBranch(tables);
   // Connecting first forces the per-row push path.
@@ -508,7 +476,11 @@ test('advance bulk loads empty sources and matches per-row pushes', () => {
     ['a', 'asc'],
     ['b', 'asc'],
   ]);
-  pushed.advance(undefined, 'h' as Hash, diffs.slice(0, 5));
+  pushed.advance(
+    undefined,
+    'h' as Hash,
+    rowChangesFromKeyDiffs(diffs.slice(0, 5)),
+  );
 
   for (const name of ['users', 'likes']) {
     expect([...bulk2.getSource(name)!.data]).toEqual([
@@ -521,105 +493,6 @@ test('advance bulk loads empty sources and matches per-row pushes', () => {
     {a: 2, b: 1},
   ]);
 });
-
-describe('forkToHead', () => {
-  test('handles when desiredHead is the same as expectedHead', async () => {
-    const branch = new IVMSourceBranch(schema.tables);
-    const {dagStore, syncHash} = await createDb(
-      [
-        [
-          `${ENTITIES_KEY_PREFIX}issue/sdf`,
-          {
-            id: 'sdf',
-            title: 'test',
-            description: 'test',
-            closed: false,
-            ownerId: null,
-            createdAt: 1743018138477,
-          },
-        ],
-      ],
-      timestamp++,
-    );
-    await initFromStore(branch, syncHash, dagStore);
-    await branch.forkToHead(dagStore, syncHash);
-    expect([
-      ...must(branch.getSource('issue'))
-        .connect([['id', 'asc']])
-        .fetch({}),
-    ]).toMatchInlineSnapshot(`
-      [
-        {
-          "relationships": {},
-          "row": {
-            "closed": false,
-            "createdAt": 1743018138477,
-            "description": "test",
-            "id": "sdf",
-            "ownerId": null,
-            "title": "test",
-          },
-        },
-      ]
-    `);
-  });
-
-  test('returns a fork that matches the desired head', async () => {
-    const branch = new IVMSourceBranch(schema.tables);
-    const {dagStore, syncHash} = await createDb([], timestamp++);
-    await initFromStore(branch, syncHash, dagStore);
-
-    const w = await newWriteLocal(
-      syncHash,
-      'mutator_name',
-      JSON.stringify([]),
-      null,
-      await dagStore.write(),
-      timestamp++,
-      'client-id',
-      FormatVersion.Latest,
-    );
-    await w.put(lc, `${ENTITIES_KEY_PREFIX}issue/sdf`, {
-      id: 'sdf',
-      title: 'test',
-      description: 'test',
-      closed: false,
-      ownerId: null,
-    } as unknown as FrozenJSONValue);
-    const head = await w.commit(SYNC_HEAD_NAME);
-
-    const fork = await branch.forkToHead(dagStore, head);
-    expect([
-      ...must(fork.getSource('issue'))
-        .connect([['id', 'asc']])
-        .fetch({}),
-    ]).toMatchInlineSnapshot(`
-      [
-        {
-          "relationships": {},
-          "row": {
-            "closed": false,
-            "description": "test",
-            "id": "sdf",
-            "ownerId": null,
-            "title": "test",
-          },
-        },
-      ]
-    `);
-
-    // can also re-wind the fork to the original head
-    const fork2 = await fork.forkToHead(dagStore, syncHash);
-    expect([
-      ...must(fork2.getSource('issue'))
-        .connect([['id', 'asc']])
-        .fetch({}),
-    ]).toMatchInlineSnapshot(`
-      []
-    `);
-  });
-});
-
 test('advance applies aggregate rows under a/ and table rows under e/', () => {
   const branch = new IVMSourceBranch({
     users: {
@@ -629,18 +502,22 @@ test('advance applies aggregate rows under a/ and table rows under e/', () => {
     },
   });
   const aggregate = {['_0_key']: 0, ['_0_value']: 2, ['_0_version']: '01'};
-  branch.advance(undefined, 'h1' as Hash, [
-    {
-      op: 'add',
-      key: `${AGGREGATES_KEY_PREFIX}q/0`,
-      newValue: aggregate,
-    },
-    {
-      op: 'add',
-      key: `${ENTITIES_KEY_PREFIX}users/u1`,
-      newValue: {id: 'u1', name: 'A'},
-    },
-  ]);
+  branch.advance(
+    undefined,
+    'h1' as Hash,
+    rowChangesFromKeyDiffs([
+      {
+        op: 'add',
+        key: `${AGGREGATES_KEY_PREFIX}q/0`,
+        newValue: aggregate,
+      },
+      {
+        op: 'add',
+        key: `${ENTITIES_KEY_PREFIX}users/u1`,
+        newValue: {id: 'u1', name: 'A'},
+      },
+    ]),
+  );
   expect([...must(branch.getSource('aggregate:q')).data]).toEqual([aggregate]);
   expect([...must(branch.getSource('users')).data]).toEqual([
     {id: 'u1', name: 'A'},
@@ -672,15 +549,15 @@ test('advance releases an aggregate source the server empties once no view reads
 
   // While a view reads it, an emptied source stays.
   const conn = source.connect([['issueID', 'asc']]);
-  branch.advance(undefined, 'h1' as Hash, [add]);
-  branch.advance('h1' as Hash, 'h2' as Hash, [del]);
+  branch.advance(undefined, 'h1' as Hash, rowChangesFromKeyDiffs([add]));
+  branch.advance('h1' as Hash, 'h2' as Hash, rowChangesFromKeyDiffs([del]));
   expect(branch.getSource(name)).toBe(source);
   expect(registrations()).toHaveLength(1);
 
   // Once nothing reads it, emptying it drops the source and its registration.
   conn.destroy();
-  branch.advance('h2' as Hash, 'h3' as Hash, [add]);
-  branch.advance('h3' as Hash, 'h4' as Hash, [del]);
+  branch.advance('h2' as Hash, 'h3' as Hash, rowChangesFromKeyDiffs([add]));
+  branch.advance('h3' as Hash, 'h4' as Hash, rowChangesFromKeyDiffs([del]));
   expect(branch.getSource(name)).toBeUndefined();
   expect(registrations()).toHaveLength(0);
 });
@@ -737,13 +614,13 @@ test('an aggregate source emptied while read is released by a later advance once
 
   // The server empties the source while a view reads it, then the view goes.
   const conn = source.connect([['issueID', 'asc']]);
-  branch.advance(undefined, 'h1' as Hash, [add]);
-  branch.advance('h1' as Hash, 'h2' as Hash, [del]);
+  branch.advance(undefined, 'h1' as Hash, rowChangesFromKeyDiffs([add]));
+  branch.advance('h1' as Hash, 'h2' as Hash, rowChangesFromKeyDiffs([del]));
   conn.destroy();
   expect(branch.getSource(name)).toBe(source);
 
   // The next advance releases it, even though it touches no row of it.
-  branch.advance('h2' as Hash, 'h3' as Hash, [other]);
+  branch.advance('h2' as Hash, 'h3' as Hash, rowChangesFromKeyDiffs([other]));
   expect(branch.getSource(name)).toBeUndefined();
   expect(registrations()).toHaveLength(0);
 });
@@ -762,9 +639,9 @@ test('an aggregate source refilled before its view goes is kept', () => {
     ['issueID'],
   );
   const conn = source.connect([['issueID', 'asc']]);
-  branch.advance(undefined, 'h1' as Hash, [add]);
-  branch.advance('h1' as Hash, 'h2' as Hash, [del]);
-  branch.advance('h2' as Hash, 'h3' as Hash, [add]);
+  branch.advance(undefined, 'h1' as Hash, rowChangesFromKeyDiffs([add]));
+  branch.advance('h1' as Hash, 'h2' as Hash, rowChangesFromKeyDiffs([del]));
+  branch.advance('h2' as Hash, 'h3' as Hash, rowChangesFromKeyDiffs([add]));
   conn.destroy();
   branch.advance('h3' as Hash, 'h4' as Hash, []);
   expect(branch.getSource(name)).toBe(source);
@@ -813,56 +690,4 @@ test('only the main branch registers optimistic aggregates', () => {
       r => r.aggTableName,
     ),
   ).toEqual(['aggregate:q2:comments']);
-});
-
-describe('readRowDiffs', () => {
-  const prefixes = [AGGREGATES_KEY_PREFIX, ENTITIES_KEY_PREFIX];
-
-  type Puts = Parameters<typeof createDb>[0];
-
-  /** `count` keys under `prefix`. */
-  function rows(prefix: string, count: number): Puts {
-    const puts: [string, unknown][] = [];
-    for (let i = 0; i < count; i++) {
-      puts.push([`${prefix}t/${String(i).padStart(6, '0')}`, {id: i}]);
-    }
-    return puts as Puts;
-  }
-
-  // Keys that sort immediately around the two prefixes without being under
-  // either. A read that starts or stops one entry off picks one of these up.
-  const neighbours = [
-    ['a', 1],
-    ['a.', 1],
-    ['a0', 1],
-    ['d/c/h', 1],
-    ['e', 1],
-    ['e.', 1],
-    ['e0', 1],
-    ['f/x', 1],
-    ['g/h', 1],
-    ['m/c/1', 1],
-  ] as unknown as Puts;
-
-  test.each<[name: string, puts: Puts]>([
-    ['an empty store', []],
-    ['no rows under either prefix', neighbours],
-    ['only table rows', rows('e/', 5)],
-    ['only aggregate rows', [...rows('a/', 5), ...neighbours]],
-    ['both', [...rows('e/', 5), ...rows('a/', 3), ...neighbours]],
-    // Enough rows that both ranges cross leaves.
-    ['both, across leaves', [...rows('e/', 900), ...rows('a/', 600)]],
-  ])('%s', async (_name, puts) => {
-    const {dagStore, syncHash} = await createDb(puts, timestamp++);
-    const expected: InternalDiffOperation[] = puts
-      .filter(([key]) => prefixes.some(p => key.startsWith(p)))
-      // Aggregate rows first, then table rows, each in key order.
-      .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, value]) => ({
-        op: 'add',
-        key,
-        newValue: value as unknown as FrozenJSONValue,
-      }));
-    expect(await readRowDiffs(dagStore, syncHash)).toEqual(expected);
-  });
 });
