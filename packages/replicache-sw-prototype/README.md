@@ -21,13 +21,15 @@ tab ── MessagePort ──┘        └── push / pull ── server
 
 **Hub** (`src/hub.ts`). Its whole state is:
 
-- the last server snapshot, as flat key/value rows (in IndexedDB only),
+- the last server snapshot (in IndexedDB only), as pages of up to 32
+  neighboring rows plus a directory of page boundaries,
 - the cookie and client group ID,
 - an ordered log of pending mutations (`{clientID, id, name, args}`).
 
 It never runs a mutator, so it needs no application code. It appends
 mutations to the log, pushes the log, pulls, and applies a pull in one
-IndexedDB transaction: patch rows, move cookie, delete confirmed log entries.
+IndexedDB transaction: rewrite the touched pages, move cookie, delete
+confirmed log entries.
 Every change is broadcast to all tabs in the order it was committed.
 
 **Tab** (`src/client.ts`). Reads rows of the snapshot from the hub when a
@@ -73,13 +75,14 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
 | Knowing who is alive | client map, heartbeats, client GC, client group GC, deleted clients | one lock per tab |
 | Dead tabs' mutations | mutation recovery | they are in the log, the hub pushes them |
 | Concurrent writers to IDB | handled throughout | none: one writer |
-| Storage format | content-addressed DAG of B+tree chunks with ref counts and GC | rows and a log |
+| Storage format | content-addressed DAG of B+tree chunks with ref counts and GC | pages overwritten in place, a directory, a log |
 
 - **A. Gone with a single owner** (first five rows): 2,921 / 8,827 lines.
-- **B. Gone because storage is flat** (`dag/store-impl`, `dag/gc`, chunks,
-  commit chain, `db/rebase`): 1,534 / 2,575. Lazy loading does not bring
-  these back: tabs read rows through IndexedDB's own key order instead of
-  through B+tree chunks stored in it.
+- **B. Gone because nothing on disk is shared or versioned** (`dag/store-impl`,
+  `dag/gc`, chunks, commit chain, `db/rebase`): 1,534 / 2,575. In their place
+  is a paging layer of about 100 lines (`Storage` in `src/storage.ts`). Rows
+  had to be grouped, see Measurements, but with one owner and no old
+  versions the groups need no hashes, ref counts or garbage collection.
 - **C. Shrinks by an amount I did not measure** (`mutation-recovery` for other
   databases, IDB database collection, new-client channel, storage-failure
   handling): 1,308 / 1,785 today. Likewise much of the 2,154-line
@@ -88,12 +91,13 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 1,124 lines (`src/`). That number is not comparable
+The prototype's core is 1,219 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
-`#catchUp`, `Base`, the retry, and the hub's `connect` and `#applyPull`) is
-around 350 lines.
+`#catchUp`, `Base`, the retry, `Storage`, and the hub's `connect` and
+`#applyPull`) is
+around 450 lines.
 
 ## What the tests show
 
@@ -107,6 +111,8 @@ around 350 lines.
   reading again.
 - A transaction whose reads straddle a pull sees one snapshot, not two.
 - A key written but never read still notifies when the server disagrees.
+- Paged storage equals a plain map under random puts, deletes, clears and
+  reloads, with pages small enough to split constantly.
 - Ten tabs cause one push and one pull for one mutation.
 - Fuzz, 8 seeds x 300 steps of random mutations, tabs opening and closing,
   outages and worker restarts: no mutation lost or applied twice, all tabs,
@@ -122,43 +128,46 @@ Not shown: any browser other than Chromium, and Chrome on Android in particular.
 Replicache, bundled from `../replicache/src` in production mode with the
 upstream benchmarks' `ReplicachePerfTest` settings, and against the prototype.
 Headless Chromium, one fresh page per sample, a local HTTP server for pulls,
-4 cores. One machine, one run of 5 samples: read the ratios, not the digits.
+4 cores. One machine, one run of 5 samples, and Replicache's own numbers
+moved by 20% between runs: read the ratios, not the digits.
 
 Median ms (min–max), 5 samples
 
 | Scenario | Part | Replicache | Prototype |
 |---|---|---|---|
-| startup, read 100 of 100,000 stored | first | 68 (66–93) | 47 (39–48) |
-| startup, read 100 of 100,000 stored | second | 50 (47–58) | 33 (29–35) |
-| startup, scan 111 of 100,000 stored | first | 29 (26–33) | 16 (13–16) |
-| startup, scan 111 of 100,000 stored | second | 16 (16–18) | 5.0 (4.9–5.8) |
-| pull that rebases 1,000 pending mutations | total | 58 (55–62) | 8.3 (7.2–9.1) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | total | 132 (103–142) | 3.2 (2.4–4.0) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 28 (26–35) | 2.3 (2.1–3.5) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 61 (49–66) | 0.0 (0.0–0.0) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 39 (28–46) | 0.4 (0.3–1.0) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | total | 709 (616–899) | 23 (17–26) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 112 (91–164) | 22 (16–25) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 462 (376–528) | 0.0 (0.0–0.0) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 149 (119–207) | 0.5 (0.4–0.8) |
-| pull 1000 new 1 KB values | visible | 41 (41–48) | 102 (93–124) |
-| pull 1000 new 1 KB values | durable | 81 (77–90) | 102 (93–124) |
-| pull 10000 new 1 KB values | visible | 287 (282–316) | 1047 (984–1129) |
-| pull 10000 new 1 KB values | durable | 527 (509–573) | 1047 (984–1129) |
+| startup, read 100 of 100,000 stored | first | 85 (68–93) | 97 (74–104) |
+| startup, read 100 of 100,000 stored | second | 55 (43–67) | 62 (43–91) |
+| startup, scan 111 of 100,000 stored | first | 42 (39–51) | 15 (14–15) |
+| startup, scan 111 of 100,000 stored | second | 27 (25–34) | 2.3 (1.9–3.5) |
+| pull that rebases 1,000 pending mutations | total | 55 (51–62) | 11 (8.7–49) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | total | 168 (131–176) | 3.2 (2.5–4.5) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 34 (31–41) | 2.3 (2.2–3.0) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 83 (65–94) | 0.0 (0.0–0.0) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 49 (32–53) | 0.4 (0.3–2.2) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | total | 773 (643–781) | 23 (22–26) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 87 (72–99) | 23 (21–26) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 512 (447–555) | 0.0 (0.0–0.0) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 146 (124–169) | 0.6 (0.4–0.6) |
+| pull 1000 new 1 KB values | visible | 46 (42–52) | 54 (40–58) |
+| pull 1000 new 1 KB values | durable | 89 (79–97) | 54 (40–58) |
+| pull 10000 new 1 KB values | visible | 341 (325–350) | 439 (408–539) |
+| pull 10000 new 1 KB values | durable | 638 (622–658) | 439 (408–539) |
 
-- **Startup is somewhat faster**, 1.4 to 3 times. An earlier version of this
-  prototype sent the whole snapshot to each tab and took 4 seconds here.
-  Reading 100 keys is 100 round trips to the worker, which is where most of
-  the 47 ms goes; batching would help.
-- **Applying a pull is 1.3 to 2 times slower until durable**, and 2.5 to 3.6
-  times slower until visible. One IndexedDB row per key costs more than a few
-  B+tree chunks, and the whole patch is still cloned to every tab, which then
-  drops what it does not know.
-- **Cross-tab delivery is 30 to 40 times faster**, because nothing is
+- **Startup is about level for point reads and faster for scans.** Reading
+  100 scattered keys is 100 round trips to the worker, each loading a page
+  of 32 rows to return one. A scan is one round trip. An earlier version that
+  sent the whole snapshot to each tab took 4 seconds here.
+- **A pull is on disk sooner, 1.5 times, and visible slightly later, 1.2 to
+  1.3 times**, because the hub writes before it tells the tabs. With one
+  IndexedDB row per key this was 2 times slower: the write was 70% of the
+  time, and it followed the number of puts, not the bytes (10,000 one-row
+  puts took 670 ms, the same rows in 100 puts 33 ms). That is why rows are
+  stored in pages. Sending the patch to the tabs is 2 to 3% of the time.
+- **Cross-tab delivery is 30 to 50 times faster**, because nothing is
   persisted or refreshed. Replicache's `mutate` column is slower mostly
   because it writes a B+tree where the prototype writes a `Map`; that part is
   not the architecture. The `persist` and `deliver` columns are.
-- **The rebase is 7 times faster**, for the same `Map` reason. It shows
+- **The rebase is 5 times faster**, for the same `Map` reason. It shows
   replaying into an overlay is not a new cost, nothing more.
 
 The upstream numbers for persist and refresh have no counterpart, and
