@@ -31,7 +31,19 @@ Object.defineProperty(Promise, 'withResolvers', {value: undefined});
 const {MemStore} = await import('../../replicache/src/kv/mem-store.ts');
 const {Backend} = await import('../demo/backend.ts');
 const {mutators} = await import('../demo/mutators.ts');
+const {ZeroBackend} = await import('../demo/zero-backend.ts');
+const {tableQuery, zeroMutators} = await import('../demo/zero-mutators.ts');
 const {connectLocal} = await import('../src/mod.ts');
+
+async function until(condition: () => boolean | Promise<boolean>) {
+  for (let i = 0; i < 1000; i++) {
+    if (await condition()) {
+      return;
+    }
+    await sleep(1);
+  }
+  assert.fail('timed out');
+}
 
 test('two clients share one hub without any browser API', async () => {
   const backend = new Backend();
@@ -80,6 +92,77 @@ test('two clients share one hub without any browser API', async () => {
   assert.deepEqual(backend.entries(), [['n', 5]]);
   assert.deepEqual(await b.query(tx => tx.scan()), [['n', 5]]);
   assert.deepEqual(seen, [undefined, 2, 5]);
+  a.close();
+  b.close();
+});
+
+test('the in-process hub holds the one WebSocket to a Zero server', async () => {
+  const backend = new ZeroBackend();
+  // React Native has WebSocket. This one's other end is the mock server.
+  class FakeWebSocket {
+    onmessage: ((event: {data: unknown}) => void) | null = null;
+    onclose: (() => void) | null = null;
+    #open = true;
+    readonly #server = {
+      onmessage: null as ((event: {data: unknown}) => void) | null,
+      onclose: null as (() => void) | null,
+      send: (data: string) =>
+        void setTimeout(() => this.#open && this.onmessage?.({data})),
+      close: () => this.close(),
+    };
+    constructor(url: string) {
+      backend.connect(url, this.#server);
+    }
+    send(data: string) {
+      setTimeout(() => this.#open && this.#server.onmessage?.({data}));
+    }
+    close() {
+      if (this.#open) {
+        this.#open = false;
+        setTimeout(() => {
+          this.onclose?.();
+          this.#server.onclose?.();
+        });
+      }
+    }
+  }
+  Object.defineProperty(globalThis, 'WebSocket', {
+    configurable: true,
+    value: FakeWebSocket,
+  });
+
+  const storeName = `in-process-zero${Math.random()}`;
+  const open = () =>
+    connectLocal({
+      name: 'zero-app',
+      store: () => new MemStore(storeName),
+      mutators: zeroMutators,
+      zero: 'ws://zero.test',
+      hub: {pushDelay: 1, retryDelay: 2, pullInterval: null},
+    });
+  backend.set('issue', {id: '1', title: 'a'});
+  backend.set('secret', {id: 'x'});
+  const a = open();
+  const b = open();
+  a.desire(tableQuery('issue'));
+  b.desire(tableQuery('counter'));
+  await Promise.all([a.got('table:issue'), b.got('table:counter')]);
+  assert.equal(backend.opened, 1);
+
+  await a.mutate.bump({table: 'counter', id: 'n'});
+  await b.mutate.bump({table: 'counter', id: 'n'});
+  await until(() => a.pendingCount + b.pendingCount === 0);
+  const rows = [
+    ['e/counter/n', {id: 'n', n: 2}],
+    ['e/issue/1', {id: '1', title: 'a'}],
+  ];
+  assert.deepEqual(await a.query(tx => tx.scan()), rows);
+  assert.deepEqual(await b.query(tx => tx.scan()), rows);
+  assert.deepEqual(
+    backend.entries().filter(([key]) => key.startsWith('e/counter/')),
+    [rows[0]],
+  );
+  assert.equal(backend.opened, 1);
   a.close();
   b.close();
 });

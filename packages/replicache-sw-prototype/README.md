@@ -112,7 +112,9 @@ and mutators must already tolerate being re-run.
 **Without a SharedWorker** (`connectLocal` in `src/local.ts`) the same hub
 runs in the same JavaScript context as its clients, connected by ports that
 are a queue and a microtask: no MessageChannel, no copying, no locks. This
-is the setup for React Native, with a sqlite `Store`.
+is the setup for React Native, with a sqlite `Store`. The hub is next to the
+app's functions there, so it calls `pusher` and `puller` itself, or with
+`zero` holds the WebSocket.
 
 Client IDs stay per tab and the push/pull wire format is unchanged (protocol
 version 1), so `tx.clientID` and existing backends keep working.
@@ -144,7 +146,7 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 2,259 lines (`src/`). That number is not comparable
+The prototype's core is 2,266 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
@@ -192,6 +194,8 @@ tab that other tabs depend on, with failover.
 - Two clients share an in-process hub with `MessageChannel`, `SharedWorker`,
   `structuredClone`, IndexedDB, `crypto`, `fetch`, `navigator` and
   `Promise.withResolvers` all removed from the environment.
+  The same setup syncs two clients over one WebSocket to the mock Zero
+  server, with `WebSocket` the only global it needs.
 - With the socket link against a mock Zero server (`demo/zero-backend.ts`):
   two tabs make one connection; the server sees one client wanting the union
   of their queries; rows nobody asked for do not arrive, and rows only a
