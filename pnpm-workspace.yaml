@@ -105,6 +105,8 @@ overrides:
   postcss-selector-parser@<7.1.6: ^7.1.6
   postcss@<8.5.18: ^8.5.18
   qs@<6.16.0: ^6.16.0
+  semver@>=6.0.0 <6.3.2: ^6.3.2
+  semver@>=7.0.0 <7.8.6: ^7.8.6
   seroval@<1.6.11: ^1.6.11
   serialize-javascript@<7.1.3: ^7.1.3
   shell-quote@<1.8.4: ^1.8.4
