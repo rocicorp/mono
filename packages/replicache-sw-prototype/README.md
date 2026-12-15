@@ -30,19 +30,27 @@ mutations to the log, pushes the log, pulls, and applies a pull in one
 IndexedDB transaction: patch rows, move cookie, delete confirmed log entries.
 Every change is broadcast to all tabs in the order it was committed.
 
-**Tab** (`src/client.ts`). Holds the snapshot in memory plus an overlay with
-the writes of all pending mutations: first those the hub has ordered, then its
-own that the hub has not acknowledged. Mutators and subscriptions run in the
-tab, as today, against memory.
+**Tab** (`src/client.ts`). Reads rows of the snapshot from the hub when a
+transaction needs them, by key or by key prefix, and keeps what it has read.
+On top is an overlay with the writes of all pending mutations: first those
+the hub has ordered, then its own that the hub has not acknowledged. Mutators
+and subscriptions run in the tab, as today.
 
 - Local mutation: run it into the overlay, send it to the hub.
 - Own mutation acknowledged: nothing to do, it is already where the hub put it.
 - Another tab's mutation: run it. If we have unacknowledged ones, it goes
   before them, so rebuild the overlay.
-- Pull result: patch the snapshot, drop confirmed mutations, rebuild.
+- Pull result: update the rows this tab knows, drop the rest of the patch,
+  drop confirmed mutations, rebuild.
 
 Rebuilding the overlay is the rebase. It is the only place that replays
 mutations, and replaces both `persist` and `refresh`.
+
+There are no immutable snapshots to read from, so isolation works
+differently. Every answer to a read carries the snapshot version it came
+from. If that is newer than the version the transaction started on, the
+transaction is thrown away and run again once the tab has caught up. Queries
+and mutators must already tolerate being re-run.
 
 **Web Locks** do two jobs:
 
@@ -68,20 +76,24 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
 | Storage format | content-addressed DAG of B+tree chunks with ref counts and GC | rows and a log |
 
 - **A. Gone with a single owner** (first five rows): 2,921 / 8,827 lines.
-- **B. Gone only if storage also becomes flat** (`dag/store-impl`, `dag/gc`,
-  chunks, commit chain, `db/rebase`): 1,534 / 2,575.
+- **B. Gone because storage is flat** (`dag/store-impl`, `dag/gc`, chunks,
+  commit chain, `db/rebase`): 1,534 / 2,575. Lazy loading does not bring
+  these back: tabs read rows through IndexedDB's own key order instead of
+  through B+tree chunks stored in it.
 - **C. Shrinks by an amount I did not measure** (`mutation-recovery` for other
   databases, IDB database collection, new-client channel, storage-failure
   handling): 1,308 / 1,785 today. Likewise much of the 2,154-line
   `replicache-impl.ts`, which orchestrates all of the above.
-- **Unchanged:** subscriptions, the in-memory B+tree, transactions, indexes,
-  connection loop, pull/push/patch, kv stores. About 9,000 lines.
+- **Unchanged:** subscriptions, the in-memory B+tree, transactions,
+  connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
+  below.
 
-The prototype's core is 876 lines (`src/`). That number is not comparable to
-the 17,000 of Replicache: see what is missing below. The fair claim is that
-group A, about 17% of the source and a much larger share of the tests, has no
-counterpart here, and that the replacement for it (`#rebuild`, `#receive`,
-the hub's `connect` and `#applyPull`) is around 150 lines.
+The prototype's core is 1,124 lines (`src/`). That number is not comparable
+to the 17,000 of Replicache: see what is missing below. The fair claim is
+that groups A and B, about a quarter of the source and a larger share of the
+tests, have no counterpart here, and that what replaces them (`#drain`,
+`#catchUp`, `Base`, the retry, and the hub's `connect` and `#applyPull`) is
+around 350 lines.
 
 ## What the tests show
 
@@ -91,10 +103,14 @@ the hub's `connect` and `#applyPull`) is around 150 lines.
   under their original client ID, and get pushed.
 - Server changes rebase pending mutations.
 - Subscriptions fire only for keys they read, and not for confirming pulls.
+- A tab reads only the rows it asks for, and a pull updates them without
+  reading again.
+- A transaction whose reads straddle a pull sees one snapshot, not two.
+- A key written but never read still notifies when the server disagrees.
 - Ten tabs cause one push and one pull for one mutation.
 - Fuzz, 8 seeds x 300 steps of random mutations, tabs opening and closing,
-  outages and worker restarts: no mutation lost or applied twice, all tabs and
-  storage equal the server, log empty.
+  outages and worker restarts: no mutation lost or applied twice, all tabs,
+  their subscriptions' last values and storage equal the server, log empty.
 - Chromium: the same through a real SharedWorker and IndexedDB, plus the lock
   bookkeeping.
 
@@ -112,49 +128,51 @@ Median ms (min–max), 5 samples
 
 | Scenario | Part | Replicache | Prototype |
 |---|---|---|---|
-| startup, read 100 of 100,000 stored | first | 74 (56–99) | 4099 (3949–4167) |
-| startup, read 100 of 100,000 stored | second | 40 (37–54) | 4140 (3613–4858) |
-| startup, scan 111 of 100,000 stored | first | 36 (35–36) | 3905 (3717–5040) |
-| startup, scan 111 of 100,000 stored | second | 20 (18–23) | 3603 (3379–4293) |
-| pull that rebases 1,000 pending mutations | total | 52 (47–57) | 10 (7.4–12) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | total | 150 (148–185) | 3.1 (2.1–3.3) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 35 (31–59) | 2.6 (1.9–3.1) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 76 (67–110) | 0.0 (0.0–0.0) |
-| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 42 (40–46) | 0.3 (0.2–1.1) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | total | 628 (547–843) | 21 (18–28) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 72 (64–110) | 21 (17–28) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 429 (360–536) | 0.0 (0.0–0.0) |
-| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 123 (114–198) | 0.3 (0.1–0.4) |
-| pull 1000 new 1 KB values | visible | 44 (38–47) | 103 (95–108) |
-| pull 1000 new 1 KB values | durable | 91 (71–101) | 103 (95–108) |
-| pull 10000 new 1 KB values | visible | 283 (281–350) | 961 (877–1089) |
-| pull 10000 new 1 KB values | durable | 551 (494–682) | 961 (877–1089) |
+| startup, read 100 of 100,000 stored | first | 68 (66–93) | 47 (39–48) |
+| startup, read 100 of 100,000 stored | second | 50 (47–58) | 33 (29–35) |
+| startup, scan 111 of 100,000 stored | first | 29 (26–33) | 16 (13–16) |
+| startup, scan 111 of 100,000 stored | second | 16 (16–18) | 5.0 (4.9–5.8) |
+| pull that rebases 1,000 pending mutations | total | 58 (55–62) | 8.3 (7.2–9.1) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | total | 132 (103–142) | 3.2 (2.4–4.0) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | mutate | 28 (26–35) | 2.3 (2.1–3.5) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | persist | 61 (49–66) | 0.0 (0.0–0.0) |
+| tab B makes 10 mutations, tab A (10 pending) sees them | deliver | 39 (28–46) | 0.4 (0.3–1.0) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | total | 709 (616–899) | 23 (17–26) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | mutate | 112 (91–164) | 22 (16–25) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | persist | 462 (376–528) | 0.0 (0.0–0.0) |
+| tab B makes 100 mutations, tab A (100 pending) sees them | deliver | 149 (119–207) | 0.5 (0.4–0.8) |
+| pull 1000 new 1 KB values | visible | 41 (41–48) | 102 (93–124) |
+| pull 1000 new 1 KB values | durable | 81 (77–90) | 102 (93–124) |
+| pull 10000 new 1 KB values | visible | 287 (282–316) | 1047 (984–1129) |
+| pull 10000 new 1 KB values | durable | 527 (509–573) | 1047 (984–1129) |
 
-- **Startup is 50 to 180 times slower.** The hub reads all 100,000 rows and
-  clones them to the tab. A second tab pays the same, since the hub keeps no
-  copy in memory. Replicache loads only the chunks it touches. This settles
-  cost 1 below: the whole-snapshot-per-tab variant is not usable at this
-  size, and lazy loading has to stay.
-- **Applying a pull is 1.1 to 1.7 times slower until durable**, and 2 to 3
+- **Startup is somewhat faster**, 1.4 to 3 times. An earlier version of this
+  prototype sent the whole snapshot to each tab and took 4 seconds here.
+  Reading 100 keys is 100 round trips to the worker, which is where most of
+  the 47 ms goes; batching would help.
+- **Applying a pull is 1.3 to 2 times slower until durable**, and 2.5 to 3.6
   times slower until visible. One IndexedDB row per key costs more than a few
-  B+tree chunks, and the patch is cloned to every tab.
-- **Cross-tab delivery is 30 to 50 times faster**, because nothing is
+  B+tree chunks, and the whole patch is still cloned to every tab, which then
+  drops what it does not know.
+- **Cross-tab delivery is 30 to 40 times faster**, because nothing is
   persisted or refreshed. Replicache's `mutate` column is slower mostly
   because it writes a B+tree where the prototype writes a `Map`; that part is
   not the architecture. The `persist` and `deliver` columns are.
-- **The rebase is 5 times faster**, for the same `Map` reason. It shows
+- **The rebase is 7 times faster**, for the same `Map` reason. It shows
   replaying into an overlay is not a new cost, nothing more.
 
 The upstream numbers for persist and refresh have no counterpart, and
-populate, scan, subscriptions and indexes were not measured, since they run
-in the tab on a data structure the prototype does not have.
+populate, scan of loaded data, subscriptions and indexes were not measured,
+since they run in the tab on a data structure the prototype does not have.
 
 ## Costs and open questions
 
-1. **Memory and startup.** Each tab gets the whole snapshot by structured
-   clone at connect. Today tabs load B+tree chunks lazily with a bounded
-   cache. Keeping lazy loading means tabs fetch chunks from the worker, which
-   keeps the chunked format and gives back most of group B.
+1. **What lazy rows cost.** Scans are known by key prefix only, so
+   `scan({start, limit})` would need range bookkeeping. Index scans need the
+   hub to maintain the index, which moves indexes into the worker. The tab
+   never forgets a row, and forgetting safely needs thought, because "no
+   subscription read this" is what lets a tab drop parts of a patch. A
+   long-running transaction is re-run if a pull lands under it.
 2. **User closures.** `puller`, `pusher` and `getAuth` are functions in the
    tab. A worker cannot call them. Options: URLs only, RPC to some tab, or the
    app supplies the worker module. Each is an API change.
@@ -177,4 +195,5 @@ in the tab on a data structure the prototype does not have.
 8. **Not built:** indexes, scan options, `experimentalWatch`, auth, error
    responses (`ClientStateNotFound`, `VersionNotSupported`), storage failure
    (a failed log append is never acknowledged), recovery of other databases'
-   mutations, collection of old databases. Scans are O(n).
+   mutations, collection of old databases. Scans walk every row the tab
+   knows.
