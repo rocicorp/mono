@@ -17,10 +17,10 @@ import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
 import {serverToClient} from '../../../zero-schema/src/name-mapper.ts';
 import {defineMutators} from '../../../zql/src/mutate/mutator-registry.ts';
 import {defineMutator} from '../../../zql/src/mutate/mutator.ts';
+import {mergePokesToReplicachePoke as mergePokes} from './client-store-test-utils.ts';
 import {makeCRUDMutateBatch} from './crud.ts';
 import {makeReplicacheMutators} from './make-replicache-mutators.ts';
 import {STORAGE_VERSION} from './storage-version.ts';
-import {mergePokes} from './zero-poke-handler.ts';
 
 // If a test in this file fails, what a client stores in its local database has
 // changed. Check that this client can read what an older client stored and

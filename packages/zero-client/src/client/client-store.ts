@@ -1,4 +1,8 @@
 import type {MutationResult} from '../../../zero-protocol/src/mutation.ts';
+import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts';
+import type {QueriesPatchOp} from '../../../zero-protocol/src/queries-patch.ts';
+import type {RowPatchOp} from '../../../zero-protocol/src/row-patch.ts';
+import type {NullableVersion} from '../../../zero-protocol/src/version.ts';
 
 /**
  * A query that became got (the server has sent its complete result) or stopped
@@ -19,11 +23,75 @@ export type MutationResultChange = {
 };
 
 /**
- * What the client reads from its local store apart from rows: the state the
- * server syncs about queries and mutations. The modules that need this state
- * use this interface and do not know how the store keeps it.
+ * One part of a {@link SnapshotUpdate}: what one part of a poke changes, with
+ * the names of the client schema.
+ *
+ * The changes of a part are applied in this order: `desiredQueriesPatches`,
+ * client by client in the order of the object's own keys, then
+ * `gotQueriesPatch`, then `rowsPatch`, then `mutationsPatch`, and the changes
+ * of each list in the order of the list.
+ *
+ * A `clear`, in whichever list it is, removes everything the store holds of
+ * the server snapshot at that point, not only what its list is about: the
+ * rows of every table, the desired queries of every client, the got queries
+ * and the mutation results. Changes that come after it in the order above
+ * still apply.
+ */
+export type SnapshotUpdatePart = {
+  /** By client ID: the queries the server recorded as desired or not. */
+  readonly desiredQueriesPatches?:
+    | Readonly<Record<string, readonly QueriesPatchOp[]>>
+    | undefined;
+  /** The queries that became got or stopped being got. */
+  readonly gotQueriesPatch?: readonly QueriesPatchOp[] | undefined;
+  /**
+   * The rows that changed. `tableName` is a table of the client schema, and
+   * the columns of `value`, `id`, `merge` and `constrain` are that table's
+   * columns as the client names them; or it is the name of a synced aggregate
+   * table, with the row and its columns as the server sent them. `id` has the
+   * primary key columns of the row.
+   */
+  readonly rowsPatch?: readonly RowPatchOp[] | undefined;
+  /** The mutation results the server reported or removed. */
+  readonly mutationsPatch?: readonly MutationPatch[] | undefined;
+};
+
+/**
+ * One step of the server snapshot: everything that takes the store from the
+ * snapshot at `baseCookie` to the one at `cookie`. It can be several pokes
+ * merged into one.
+ */
+export type SnapshotUpdate = {
+  /** The cookie of the snapshot this applies to; `null` before the first. */
+  readonly baseCookie: NullableVersion;
+  /** The cookie of the snapshot once this was applied. */
+  readonly cookie: string;
+  /**
+   * By client ID: the last mutation ID the server has processed, for the
+   * clients for which it changed.
+   */
+  readonly lastMutationIDChanges: Readonly<Record<string, number>>;
+  /** Applied in order. */
+  readonly parts: readonly SnapshotUpdatePart[];
+};
+
+/**
+ * What the client reads from its local store apart from rows, the state the
+ * server syncs about queries and mutations, and how the server snapshot gets
+ * into the store. The modules that need this use this interface and do not
+ * know how the store keeps it.
  */
 export interface ClientStore {
+  /**
+   * Applies `update` as one change of the store. Resolves when it has been
+   * applied.
+   *
+   * Rejects when `update` cannot be applied: for instance when the store is
+   * not at `update.baseCookie`, or a row has a primary key value that is not
+   * a string, a number or a boolean.
+   */
+  applySnapshotUpdate(update: SnapshotUpdate): Promise<void>;
+
   /**
    * Calls `listener` with the queries that became got or stopped being got, in
    * the order the store has them.

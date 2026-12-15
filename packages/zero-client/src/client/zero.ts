@@ -466,7 +466,7 @@ export class Zero<
       );
     }
 
-    const clientStore = new ReplicacheClientStore(rep);
+    const clientStore = new ReplicacheClientStore(rep, schema);
     this.#mutationTracker.setClientIDAndWatch(rep.clientID, clientStore);
 
     // Members that are not created yet (the query manager, the update-needed
@@ -486,6 +486,7 @@ export class Zero<
       getPingTimeoutMs: () => this.pingTimeoutMs,
       onOnlineChange,
       rep,
+      clientStore,
       queryManager: {
         getQueriesPatch: lastPatch =>
           this.#queryManager.getQueriesPatch(lastPatch),

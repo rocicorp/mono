@@ -1,14 +1,7 @@
 import {Lock} from '@rocicorp/lock';
 import type {LogContext} from '@rocicorp/logger';
-import type {
-  PatchOperationInternal,
-  PokeInternal,
-} from '../../../replicache/src/impl.ts';
-import type {PatchOperation} from '../../../replicache/src/patch-operation.ts';
-import type {ClientID} from '../../../replicache/src/sync/ids.ts';
 import {unreachable} from '../../../shared/src/asserts.ts';
 import * as v from '../../../shared/src/valita.ts';
-import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts';
 import {
   pokePartsSchema,
   type PokeEndBody,
@@ -16,7 +9,6 @@ import {
   type PokeParts,
   type PokeStartBody,
 } from '../../../zero-protocol/src/poke.ts';
-import type {QueriesPatchOp} from '../../../zero-protocol/src/queries-patch.ts';
 import type {RowPatchOp} from '../../../zero-protocol/src/row-patch.ts';
 import {
   serverToClient,
@@ -24,13 +16,11 @@ import {
 } from '../../../zero-schema/src/name-mapper.ts';
 import type {Schema} from '../../../zero-types/src/schema.ts';
 import {isAggregateTableName} from '../../../zql/src/builder/builder.ts';
-import {
-  aggregateRowKey,
-  toDesiredQueriesKey,
-  toGotQueriesKey,
-  toMutationResponseKey,
-  toPrimaryKeyString,
-} from './keys.ts';
+import type {
+  ClientStore,
+  SnapshotUpdate,
+  SnapshotUpdatePart,
+} from './client-store.ts';
 import type {MutationTracker} from './mutation-tracker.ts';
 
 type PokeAccumulator = {
@@ -60,33 +50,31 @@ export type PokeEndResult = {
  * enabling notifications (sounds, favicon badges) to work correctly.
  */
 export class PokeHandler {
-  readonly #replicachePoke: (poke: PokeInternal) => Promise<void>;
+  readonly #store: Pick<ClientStore, 'applySnapshotUpdate'>;
   readonly #onPokeError: (error: unknown) => void;
-  readonly #clientID: ClientID;
+  readonly #clientID: string;
   readonly #lc: LogContext;
   #receivingPoke: ReceivingPoke | undefined = undefined;
   readonly #pokeBuffer: PokeAccumulator[] = [];
   #pokePlaybackLoopRunning = false;
   #lastScheduledTimestamp = 0;
-  // Serializes calls to this.#replicachePoke otherwise we can cause out of
+  // Serializes calls to this.#store.applySnapshotUpdate otherwise we can cause out of
   // order poke errors.
   readonly #pokeLock = new Lock();
-  readonly #schema: Schema;
   readonly #serverToClient: NameMapper;
   readonly #mutationTracker: MutationTracker;
 
   constructor(
-    replicachePoke: (poke: PokeInternal) => Promise<void>,
+    store: Pick<ClientStore, 'applySnapshotUpdate'>,
     onPokeError: (error: unknown) => void,
-    clientID: ClientID,
+    clientID: string,
     schema: Schema,
     lc: LogContext,
     mutationTracker: MutationTracker,
   ) {
-    this.#replicachePoke = replicachePoke;
+    this.#store = store;
     this.#onPokeError = onPokeError;
     this.#clientID = clientID;
-    this.#schema = schema;
     this.#serverToClient = serverToClient(schema.tables);
     this.#lc = lc.withContext('PokeHandler');
     this.#mutationTracker = mutationTracker;
@@ -214,11 +202,7 @@ export class PokeHandler {
       lc.debug?.('got poke lock at', now);
       lc.debug?.('merging', this.#pokeBuffer.length);
       try {
-        const merged = mergePokes(
-          this.#pokeBuffer,
-          this.#schema,
-          this.#serverToClient,
-        );
+        const merged = mergePokes(this.#pokeBuffer, this.#serverToClient);
         this.#pokeBuffer.length = 0;
         if (merged === undefined) {
           lc.debug?.('frame is empty');
@@ -226,15 +210,12 @@ export class PokeHandler {
         }
         const start = performance.now();
         lc.debug?.('poking replicache');
-        await this.#replicachePoke(merged);
+        await this.#store.applySnapshotUpdate(merged);
         lc.debug?.('poking replicache took', performance.now() - start);
 
-        if (!('error' in merged.pullResponse)) {
-          const lmid =
-            merged.pullResponse.lastMutationIDChanges[this.#clientID];
-          if (lmid !== undefined) {
-            this.#mutationTracker.lmidAdvanced(lmid);
-          }
+        const lmid = merged.lastMutationIDChanges[this.#clientID];
+        if (lmid !== undefined) {
+          this.#mutationTracker.lmidAdvanced(lmid);
         }
       } catch (e) {
         this.#handlePokeError(e);
@@ -272,10 +253,7 @@ function decodePokeChunks(chunks: Uint8Array[]): PokeParts {
   return v.parse(JSON.parse(decoded.join('')), pokePartsSchema, 'passthrough');
 }
 
-function summarizePoke(
-  parts: PokePartBody[],
-  clientID: ClientID,
-): PokeEndResult {
+function summarizePoke(parts: PokePartBody[], clientID: string): PokeEndResult {
   let lastMutationIDChangeForSelf: number | undefined;
   let hasRows = false;
   for (const part of parts) {
@@ -290,11 +268,8 @@ function summarizePoke(
 
 export function mergePokes(
   pokeBuffer: PokeAccumulator[],
-  schema: Schema,
   serverToClient: NameMapper,
-):
-  | (PokeInternal & {mutationResults?: MutationPatch[] | undefined})
-  | undefined {
+): SnapshotUpdate | undefined {
   if (pokeBuffer.length === 0) {
     return undefined;
   }
@@ -302,9 +277,8 @@ export function mergePokes(
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const lastPoke = pokeBuffer.at(-1)!;
   const {cookie} = lastPoke.pokeEnd;
-  const mergedPatch: PatchOperationInternal[] = [];
+  const mergedParts: SnapshotUpdatePart[] = [];
   const mergedLastMutationIDChanges: Record<string, number> = {};
-  const mutationResults: MutationPatch[] = [];
 
   let prevPokeEnd = undefined;
   for (const pokeAccumulator of pokeBuffer) {
@@ -328,144 +302,49 @@ export function mergePokes(
           mergedLastMutationIDChanges[clientID] = lastMutationID;
         }
       }
-      if (pokePart.desiredQueriesPatches) {
-        for (const [clientID, queriesPatch] of Object.entries(
-          pokePart.desiredQueriesPatches,
-        )) {
-          for (const op of queriesPatch) {
-            mergedPatch.push(
-              queryPatchOpToReplicachePatchOp(op, hash =>
-                toDesiredQueriesKey(clientID, hash),
-              ),
-            );
-          }
-        }
-      }
-      if (pokePart.gotQueriesPatch) {
-        for (const op of pokePart.gotQueriesPatch) {
-          mergedPatch.push(
-            queryPatchOpToReplicachePatchOp(op, toGotQueriesKey),
-          );
-        }
-      }
+      let rowsPatch: RowPatchOp[] | undefined;
       if (pokePart.rowsPatch) {
+        rowsPatch = [];
         for (const p of pokePart.rowsPatch) {
-          const patchOp = rowsPatchOpToReplicachePatchOp(
-            p,
-            schema,
-            serverToClient,
-          );
-          if (patchOp) {
-            mergedPatch.push(patchOp);
+          const rowChange = rowsPatchOpToClientNames(p, serverToClient);
+          if (rowChange) {
+            rowsPatch.push(rowChange);
           }
         }
       }
-      if (pokePart.mutationsPatch) {
-        for (const op of pokePart.mutationsPatch) {
-          mergedPatch.push(mutationPatchOpToReplicachePatchOp(op));
-        }
-      }
+      mergedParts.push({
+        desiredQueriesPatches: pokePart.desiredQueriesPatches,
+        gotQueriesPatch: pokePart.gotQueriesPatch,
+        rowsPatch,
+        mutationsPatch: pokePart.mutationsPatch,
+      });
     }
   }
-  const ret: PokeInternal & {mutationResults?: MutationPatch[] | undefined} = {
+  return {
     baseCookie,
-    pullResponse: {
-      lastMutationIDChanges: mergedLastMutationIDChanges,
-      patch: mergedPatch,
-      cookie,
-    },
+    cookie,
+    lastMutationIDChanges: mergedLastMutationIDChanges,
+    parts: mergedParts,
   };
-
-  // For backwards compatibility. Because we're strict on our validation,
-  // zero-client must be able to parse pokes with this field before we introduce it.
-  // So users can update their clients and then start using custom mutators that write responses to the db.
-  if (mutationResults.length > 0) {
-    ret.mutationResults = mutationResults;
-  }
-  return ret;
-}
-
-function queryPatchOpToReplicachePatchOp(
-  op: QueriesPatchOp,
-  toKey: (hash: string) => string,
-): PatchOperation {
-  switch (op.op) {
-    case 'clear':
-      return op;
-    case 'del':
-      return {
-        op: 'del',
-        key: toKey(op.hash),
-      };
-    case 'put':
-      return {
-        op: 'put',
-        key: toKey(op.hash),
-        value: null,
-      };
-    default:
-      unreachable(op);
-  }
-}
-
-function mutationPatchOpToReplicachePatchOp(
-  op: MutationPatch,
-): PatchOperationInternal {
-  switch (op.op) {
-    case 'put':
-      return {
-        op: 'put',
-        key: toMutationResponseKey(op.mutation.id),
-        value: op.mutation.result,
-      };
-    case 'del':
-      return {
-        op: 'del',
-        key: toMutationResponseKey(op.id),
-      };
-  }
 }
 
 /**
- * Routes a synced aggregate row to its synthetic client table
- * (`aggregate:<queryID>[:<alias>]`). Such tables are not in the client schema,
- * so the normal path would drop them. There is no server↔client name mapping
- * for the synthetic columns, so the row passes through as-is.
+ * The row change with the names of the client schema, or `undefined` for a
+ * row of a table the client schema does not have.
  */
-function aggregateRowsPatchOp(
-  op: Exclude<RowPatchOp, {op: 'clear'}>,
-): PatchOperationInternal {
-  switch (op.op) {
-    case 'del':
-      return {op: 'del', key: aggregateRowKey(op.tableName, op.id)};
-    case 'put':
-      return {
-        op: 'put',
-        key: aggregateRowKey(op.tableName, op.value),
-        value: op.value,
-      };
-    case 'update':
-      return {
-        op: 'update',
-        key: aggregateRowKey(op.tableName, op.id),
-        merge: op.merge,
-        constrain: op.constrain,
-      };
-    default:
-      unreachable(op);
-  }
-}
-
-function rowsPatchOpToReplicachePatchOp(
+function rowsPatchOpToClientNames(
   op: RowPatchOp,
-  schema: Schema,
   serverToClient: NameMapper,
-): PatchOperationInternal | undefined {
+): RowPatchOp | undefined {
   if (op.op === 'clear') {
     return op;
   }
+  // A synced aggregate row belongs to a synthetic table
+  // (`aggregate:<queryID>[:<alias>]`). Such tables are not in the client
+  // schema, so the normal path would drop them. There is no server↔client name
+  // mapping for the synthetic columns, so the row passes through as-is.
   if (isAggregateTableName(op.tableName)) {
-    return aggregateRowsPatchOp(op);
+    return op;
   }
   // Skip rows for tables not in the client schema. This can happen when
   // the server-side query AST references tables (e.g. issueNotifications)
@@ -478,30 +357,20 @@ function rowsPatchOpToReplicachePatchOp(
     case 'del':
       return {
         op: 'del',
-        key: toPrimaryKeyString(
-          tableName,
-          schema.tables[tableName].primaryKey,
-          serverToClient.row(op.tableName, op.id),
-        ),
+        tableName,
+        id: serverToClient.row(op.tableName, op.id),
       };
     case 'put':
       return {
         op: 'put',
-        key: toPrimaryKeyString(
-          tableName,
-          schema.tables[tableName].primaryKey,
-          serverToClient.row(op.tableName, op.value),
-        ),
+        tableName,
         value: serverToClient.row(op.tableName, op.value),
       };
     case 'update':
       return {
         op: 'update',
-        key: toPrimaryKeyString(
-          tableName,
-          schema.tables[tableName].primaryKey,
-          serverToClient.row(op.tableName, op.id),
-        ),
+        tableName,
+        id: serverToClient.row(op.tableName, op.id),
         merge: op.merge
           ? serverToClient.row(op.tableName, op.merge)
           : undefined,

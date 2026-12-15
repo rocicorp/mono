@@ -14,9 +14,13 @@ import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts'
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
 import {serverToClient} from '../../../zero-schema/src/name-mapper.ts';
-import {testClientStore} from './client-store-test-utils.ts';
+import {
+  mergePokesToReplicachePoke as mergePokes,
+  testClientStore,
+  testClientStoreWithPoke,
+} from './client-store-test-utils.ts';
 import {MutationTracker} from './mutation-tracker.ts';
-import {PokeHandler, mergePokes} from './zero-poke-handler.ts';
+import {PokeHandler} from './zero-poke-handler.ts';
 
 let setTimeoutStub: MockInstance<
   (callback: () => Promise<void>, ms: number) => number
@@ -63,7 +67,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -173,7 +177,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -289,7 +293,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -440,7 +444,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -621,7 +625,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -791,7 +795,7 @@ describe('poke handler', () => {
     const replicachePokeStub = vi.fn();
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       'c1',
       schema,
@@ -904,7 +908,7 @@ describe('poke handler', () => {
         const clientID = 'c1';
         const logContext = new LogContext('error');
         const pokeHandler = new PokeHandler(
-          replicachePokeStub,
+          testClientStoreWithPoke(schema, replicachePokeStub),
           onPokeErrorStub,
           clientID,
           schema,
@@ -925,7 +929,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -1033,7 +1037,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -1071,7 +1075,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -1109,7 +1113,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -1229,7 +1233,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -1298,7 +1302,7 @@ describe('poke handler', () => {
     const clientID = 'c1';
     const logContext = new LogContext('error');
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -1972,7 +1976,7 @@ describe('mutation tracker interactions', () => {
     const spy = vi.spyOn(tracker, 'lmidAdvanced');
     tracker.setClientIDAndWatch(clientID, testClientStore());
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,
@@ -2020,7 +2024,7 @@ describe('mutation tracker interactions', () => {
 
     tracker.setClientIDAndWatch(clientID, testClientStore());
     const pokeHandler = new PokeHandler(
-      replicachePokeStub,
+      testClientStoreWithPoke(schema, replicachePokeStub),
       onPokeErrorStub,
       clientID,
       schema,

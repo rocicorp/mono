@@ -72,6 +72,7 @@ import {nanoid} from '../util/nanoid.ts';
 
 import {ActiveClientsManager} from './active-clients-manager.ts';
 import {ClientErrorKind} from './client-error-kind.ts';
+import type {ClientStore} from './client-store.ts';
 import {
   ConnectionManager,
   type ConnectionManagerState,
@@ -130,8 +131,6 @@ export type ZeroConnectionReplicache = Pick<
   | 'cookie'
   // The auth token; read when connecting, written by `setAuth`.
   | 'auth'
-  // Applying what the server sent.
-  | 'poke'
   // Asking for the pending mutations to be pushed once connected.
   | 'push'
   // Picking up persisted state after a failed connection attempt.
@@ -200,6 +199,8 @@ export type ZeroConnectionDependencies = {
   readonly onOnlineChange: ((online: boolean) => void) | undefined;
 
   readonly rep: ZeroConnectionReplicache;
+  /** Where what the server sent is applied. */
+  readonly clientStore: Pick<ClientStore, 'applySnapshotUpdate'>;
   readonly queryManager: ZeroConnectionQueryManager;
   /**
    * Told about push responses and about (re)connection. Also handed, whole, to
@@ -464,7 +465,7 @@ export class ZeroConnection {
   #totalToConnectStart: number | undefined = undefined;
 
   constructor(deps: ZeroConnectionDependencies) {
-    const {rep, schema} = deps;
+    const {rep, clientStore, schema} = deps;
     this.#lc = deps.lc;
     this.#server = deps.server;
     this.#userID = deps.userID;
@@ -526,17 +527,19 @@ export class ZeroConnection {
     );
 
     this.#pokeHandler = new PokeHandler(
-      async poke => {
-        const socket = this.#socket;
-        await this.#rep.poke(poke);
-        // poke() fires the got-queries watch synchronously, so `#gotQueries` is
-        // up to date and safe to trust now that the server has caught us up.
-        // Unless the connection went away while the poke was applied: the
-        // disconnect already re-gated trust, and the next connection's first
-        // poke must be the one to restore it.
-        if (socket !== undefined && this.#socket === socket) {
-          this.#queryManager.markGotQueriesAuthoritative();
-        }
+      {
+        applySnapshotUpdate: async update => {
+          const socket = this.#socket;
+          await clientStore.applySnapshotUpdate(update);
+          // Applying the update fires the got-queries watch synchronously, so
+          // `#gotQueries` is up to date and safe to trust now that the server
+          // has caught us up. Unless the connection went away while the
+          // update was applied: the disconnect already re-gated trust, and
+          // the next connection's first poke must be the one to restore it.
+          if (socket !== undefined && this.#socket === socket) {
+            this.#queryManager.markGotQueriesAuthoritative();
+          }
+        },
       },
       e => this.#onPokeError(e),
       rep.clientID,

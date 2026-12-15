@@ -1,29 +1,66 @@
 import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
+import type {
+  PatchOperationInternal,
+  PokeInternal,
+} from '../../../replicache/src/impl.ts';
+import type {PatchOperation} from '../../../replicache/src/patch-operation.ts';
 import type {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
-import {assert} from '../../../shared/src/asserts.ts';
+import {assert, unreachable} from '../../../shared/src/asserts.ts';
 import * as v from '../../../shared/src/valita.ts';
 import {mutationResultSchema} from '../../../zero-protocol/src/mutation.ts';
+import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts';
+import type {QueriesPatchOp} from '../../../zero-protocol/src/queries-patch.ts';
+import type {RowPatchOp} from '../../../zero-protocol/src/row-patch.ts';
+import type {Schema} from '../../../zero-types/src/schema.ts';
+import {isAggregateTableName} from '../../../zql/src/builder/builder.ts';
 import type {
   ClientStore,
   GotQueryChange,
   MutationResultChange,
+  SnapshotUpdate,
 } from './client-store.ts';
 import {
+  aggregateRowKey,
   desiredQueriesPrefixForClient,
   GOT_QUERIES_KEY_PREFIX,
   MUTATIONS_KEY_PREFIX,
+  toDesiredQueriesKey,
+  toGotQueriesKey,
+  toMutationResponseKey,
+  toPrimaryKeyString,
 } from './keys.ts';
 
+type Rep = Pick<ReplicacheImpl, 'experimentalWatch' | 'query' | 'poke'>;
+
 /**
- * The {@link ClientStore} that reads the keys the poke handler writes to
- * Replicache: `g/<hash>` for a got query, `d/<clientID>/<hash>` for a desired
- * query and `m/<clientID>/<mutationID>` for a mutation result.
+ * The {@link ClientStore} that keeps the server snapshot in Replicache, which
+ * it pokes with it: `g/<hash>` for a got query, `d/<clientID>/<hash>` for a
+ * desired query, `m/<clientID>/<mutationID>` for a mutation result,
+ * `e/<table>/<primary key>` for a row and `a/<aggregate table>/<row key>` for
+ * a row of a synced aggregate table.
  */
 export class ReplicacheClientStore implements ClientStore {
-  readonly #rep: Pick<ReplicacheImpl, 'experimentalWatch' | 'query'>;
+  readonly #rep: Rep;
+  readonly #schema: Schema;
 
-  constructor(rep: Pick<ReplicacheImpl, 'experimentalWatch' | 'query'>) {
+  /**
+   * @param schema The client schema, for the primary keys of its tables.
+   */
+  constructor(rep: Rep, schema: Schema) {
     this.#rep = rep;
+    this.#schema = schema;
+  }
+
+  // Returns the promise of `poke` itself, so that the update is applied for
+  // the caller at the very moment the poke is.
+  applySnapshotUpdate(update: SnapshotUpdate): Promise<void> {
+    let poke;
+    try {
+      poke = snapshotUpdateToPoke(update, this.#schema);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.#rep.poke(poke);
   }
 
   watchGotQueries(
@@ -118,5 +155,163 @@ function* mutationResultChanges(
       case 'change':
         throw new Error('MutationTracker does not expect change operations');
     }
+  }
+}
+
+/**
+ * The poke that applies `update` to Replicache. The patch has one operation
+ * per change, in the order the changes apply (see `SnapshotUpdatePart`). A
+ * `clear` is Replicache's `clear`, which removes every key.
+ *
+ * Throws when a row's primary key value cannot be part of a key.
+ */
+export function snapshotUpdateToPoke(
+  update: SnapshotUpdate,
+  schema: Schema,
+): PokeInternal {
+  const patch: PatchOperationInternal[] = [];
+  for (const part of update.parts) {
+    if (part.desiredQueriesPatches) {
+      for (const [clientID, queriesPatch] of Object.entries(
+        part.desiredQueriesPatches,
+      )) {
+        for (const op of queriesPatch) {
+          patch.push(
+            queryPatchOpToReplicachePatchOp(op, hash =>
+              toDesiredQueriesKey(clientID, hash),
+            ),
+          );
+        }
+      }
+    }
+    if (part.gotQueriesPatch) {
+      for (const op of part.gotQueriesPatch) {
+        patch.push(queryPatchOpToReplicachePatchOp(op, toGotQueriesKey));
+      }
+    }
+    if (part.rowsPatch) {
+      for (const op of part.rowsPatch) {
+        patch.push(rowsPatchOpToReplicachePatchOp(op, schema));
+      }
+    }
+    if (part.mutationsPatch) {
+      for (const op of part.mutationsPatch) {
+        patch.push(mutationPatchOpToReplicachePatchOp(op));
+      }
+    }
+  }
+  return {
+    baseCookie: update.baseCookie,
+    pullResponse: {
+      lastMutationIDChanges: update.lastMutationIDChanges,
+      patch,
+      cookie: update.cookie,
+    },
+  };
+}
+
+function queryPatchOpToReplicachePatchOp(
+  op: QueriesPatchOp,
+  toKey: (hash: string) => string,
+): PatchOperation {
+  switch (op.op) {
+    case 'clear':
+      return op;
+    case 'del':
+      return {
+        op: 'del',
+        key: toKey(op.hash),
+      };
+    case 'put':
+      return {
+        op: 'put',
+        key: toKey(op.hash),
+        value: null,
+      };
+    default:
+      unreachable(op);
+  }
+}
+
+function mutationPatchOpToReplicachePatchOp(
+  op: MutationPatch,
+): PatchOperationInternal {
+  switch (op.op) {
+    case 'put':
+      return {
+        op: 'put',
+        key: toMutationResponseKey(op.mutation.id),
+        value: op.mutation.result,
+      };
+    case 'del':
+      return {
+        op: 'del',
+        key: toMutationResponseKey(op.id),
+      };
+  }
+}
+
+/**
+ * A row of a synced aggregate table (`aggregate:<queryID>[:<alias>]`). Such
+ * tables are not in the client schema; the row key is made of the row's own
+ * columns.
+ */
+function aggregateRowsPatchOp(
+  op: Exclude<RowPatchOp, {op: 'clear'}>,
+): PatchOperationInternal {
+  switch (op.op) {
+    case 'del':
+      return {op: 'del', key: aggregateRowKey(op.tableName, op.id)};
+    case 'put':
+      return {
+        op: 'put',
+        key: aggregateRowKey(op.tableName, op.value),
+        value: op.value,
+      };
+    case 'update':
+      return {
+        op: 'update',
+        key: aggregateRowKey(op.tableName, op.id),
+        merge: op.merge,
+        constrain: op.constrain,
+      };
+    default:
+      unreachable(op);
+  }
+}
+
+function rowsPatchOpToReplicachePatchOp(
+  op: RowPatchOp,
+  schema: Schema,
+): PatchOperationInternal {
+  if (op.op === 'clear') {
+    return op;
+  }
+  if (isAggregateTableName(op.tableName)) {
+    return aggregateRowsPatchOp(op);
+  }
+  const {tableName} = op;
+  const {primaryKey} = schema.tables[tableName];
+  switch (op.op) {
+    case 'del':
+      return {
+        op: 'del',
+        key: toPrimaryKeyString(tableName, primaryKey, op.id),
+      };
+    case 'put':
+      return {
+        op: 'put',
+        key: toPrimaryKeyString(tableName, primaryKey, op.value),
+        value: op.value,
+      };
+    case 'update':
+      return {
+        op: 'update',
+        key: toPrimaryKeyString(tableName, primaryKey, op.id),
+        merge: op.merge,
+        constrain: op.constrain,
+      };
+    default:
+      unreachable(op);
   }
 }

@@ -3,14 +3,43 @@ import type {NoIndexDiff} from '../../../replicache/src/btree/node.ts';
 import {ReplicacheImpl} from '../../../replicache/src/replicache-impl.ts';
 import type {WriteTransaction} from '../../../replicache/src/transactions.ts';
 import type {ReadonlyJSONValue} from '../../../shared/src/json.ts';
-import type {GotQueryChange, MutationResultChange} from './client-store.ts';
+import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
+import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
+import type {
+  GotQueryChange,
+  MutationResultChange,
+  SnapshotUpdate,
+} from './client-store.ts';
 import {
+  aggregateRowKey,
   toDesiredQueriesKey,
   toGotQueriesKey,
   toMutationResponseKey,
   toPrimaryKeyString,
 } from './keys.ts';
-import {ReplicacheClientStore} from './replicache-client-store.ts';
+import {
+  ReplicacheClientStore,
+  snapshotUpdateToPoke,
+} from './replicache-client-store.ts';
+
+const schema = createSchema({
+  tables: [
+    table('issue')
+      .from('issues')
+      .columns({
+        id: string().from('issue_id'),
+        title: string(),
+      })
+      .primaryKey('id'),
+    table('issueLabel')
+      .from('issue_labels')
+      .columns({
+        issueID: string().from('issue_id'),
+        labelID: string().from('label_id'),
+      })
+      .primaryKey('issueID', 'labelID'),
+  ],
+});
 
 // Without a value the key is deleted.
 type Write = readonly [key: string, value?: ReadonlyJSONValue];
@@ -72,7 +101,7 @@ describe('watchGotQueries', () => {
       [resultKey('c1', 1), {}],
       [rowKey, {id: 'i1'}],
     ]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const listener = vi.fn<(changes: readonly GotQueryChange[]) => void>();
     store.watchGotQueries(listener);
     // The first call is asynchronous.
@@ -86,7 +115,7 @@ describe('watchGotQueries', () => {
 
   test('the first call is made when no query is got', async () => {
     const rep = await newRep([[desiredKey('c1', 'h3'), 'unused']]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const listener = vi.fn<(changes: readonly GotQueryChange[]) => void>();
     store.watchGotQueries(listener);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
@@ -95,7 +124,7 @@ describe('watchGotQueries', () => {
 
   test('add and delete, in key order, one call per commit', async () => {
     const rep = await newRep([[gotKey('h2'), 'unused']]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const listener = vi.fn<(changes: readonly GotQueryChange[]) => void>();
     store.watchGotQueries(listener);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
@@ -115,7 +144,7 @@ describe('watchGotQueries', () => {
 
   test('a commit that changes nothing about got queries makes no call', async () => {
     const rep = await newRep();
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const listener = vi.fn<(changes: readonly GotQueryChange[]) => void>();
     store.watchGotQueries(listener);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
@@ -130,7 +159,7 @@ describe('watchGotQueries', () => {
 
   test('a changed value is not a change to whether the query is got', async () => {
     const rep = await newRep([[gotKey('h1'), 'unused']]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const listener = vi.fn<(changes: readonly GotQueryChange[]) => void>();
     store.watchGotQueries(listener);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
@@ -150,7 +179,7 @@ describe('watchGotQueries', () => {
 
   test('no call after it is stopped', async () => {
     const rep = await newRep();
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const listener = vi.fn<(changes: readonly GotQueryChange[]) => void>();
     const stop = store.watchGotQueries(listener);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
@@ -165,10 +194,14 @@ describe('watchGotQueries', () => {
   test('watches the got query keys, with their initial values', () => {
     const stop = () => {};
     const experimentalWatch = vi.fn(() => stop);
-    const store = new ReplicacheClientStore({
-      experimentalWatch,
-      query: () => Promise.reject(new Error('unexpected read')),
-    });
+    const store = new ReplicacheClientStore(
+      {
+        experimentalWatch,
+        query: () => Promise.reject(new Error('unexpected read')),
+        poke: () => Promise.reject(new Error('unexpected poke')),
+      },
+      schema,
+    );
     expect(store.watchGotQueries(() => {})).toBe(stop);
     expect(experimentalWatch).toHaveBeenCalledTimes(1);
     expect(experimentalWatch).toHaveBeenCalledWith(expect.any(Function), {
@@ -190,7 +223,7 @@ describe('desiredQueries', () => {
       [resultKey('c1', 1), {}],
       [rowKey, {id: 'i1'}],
     ]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     expect([...(await store.desiredQueries('c1'))]).toEqual(['h1', 'h2']);
     expect([...(await store.desiredQueries('c2'))]).toEqual(['h3']);
     expect([...(await store.desiredQueries('c11'))]).toEqual(['h4']);
@@ -199,7 +232,7 @@ describe('desiredQueries', () => {
 
   test('reads the current state each time', async () => {
     const rep = await newRep([[desiredKey('c1', 'h1'), 'unused']]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     expect([...(await store.desiredQueries('c1'))]).toEqual(['h1']);
     await rep.mutate.write([
       [desiredKey('c1', 'h1')],
@@ -214,13 +247,17 @@ describe('desiredQueries', () => {
       [desiredKey('c1', 'h2'), 'unused'],
     ]);
     let transactions = 0;
-    const store = new ReplicacheClientStore({
-      experimentalWatch: () => () => {},
-      query: body => {
-        transactions++;
-        return rep.query(body);
+    const store = new ReplicacheClientStore(
+      {
+        experimentalWatch: () => () => {},
+        query: body => {
+          transactions++;
+          return rep.query(body);
+        },
+        poke: () => Promise.reject(new Error('unexpected poke')),
       },
-    });
+      schema,
+    );
     expect([...(await store.desiredQueries('c1'))]).toEqual(['h1', 'h2']);
     expect(transactions).toBe(1);
   });
@@ -245,7 +282,7 @@ describe('watchMutationResults', () => {
       [gotKey('h1'), 'unused'],
       [desiredKey('c1', 'h1'), 'unused'],
     ]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const {calls, listener} = collect();
     store.watchMutationResults('c1', listener);
     expect(calls).toEqual([]);
@@ -258,7 +295,7 @@ describe('watchMutationResults', () => {
 
   test('the first call is made when the client has no results', async () => {
     const rep = await newRep([[resultKey('c2', 3), {}]]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const {calls, listener} = collect();
     store.watchMutationResults('c1', listener);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -267,7 +304,7 @@ describe('watchMutationResults', () => {
 
   test('reported and removed results, in key order, of the client only', async () => {
     const rep = await newRep([[resultKey('c1', 1), {}]]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const {calls, listener} = collect();
     store.watchMutationResults('c1', listener);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -295,7 +332,7 @@ describe('watchMutationResults', () => {
 
   test('the order is the order of the keys, not of the mutation IDs', async () => {
     const rep = await newRep();
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const {calls, listener} = collect();
     store.watchMutationResults('c1', listener);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -310,7 +347,7 @@ describe('watchMutationResults', () => {
   test('fields a newer server added to a result are kept', async () => {
     const result = {error: 'app', message: 'no', added: true};
     const rep = await newRep([[resultKey('c1', 1), result]]);
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const {calls, listener} = collect();
     store.watchMutationResults('c1', listener);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -319,7 +356,7 @@ describe('watchMutationResults', () => {
 
   test('no call after it is stopped', async () => {
     const rep = await newRep();
-    const store = new ReplicacheClientStore(rep);
+    const store = new ReplicacheClientStore(rep, schema);
     const {calls, listener} = collect();
     const stop = store.watchMutationResults('c1', listener);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -340,10 +377,14 @@ describe('watchMutationResults', () => {
         callback = cb;
         return () => {};
       });
-      const store = new ReplicacheClientStore({
-        experimentalWatch,
-        query: () => Promise.reject(new Error('unexpected read')),
-      });
+      const store = new ReplicacheClientStore(
+        {
+          experimentalWatch,
+          query: () => Promise.reject(new Error('unexpected read')),
+          poke: () => Promise.reject(new Error('unexpected poke')),
+        },
+        schema,
+      );
       const seen: MutationResultChange[] = [];
       store.watchMutationResults('c1', changes => {
         for (const change of changes) {
@@ -400,5 +441,453 @@ describe('watchMutationResults', () => {
       ).toThrow();
       expect(seen).toEqual([{mutationID: 1, result: undefined}]);
     });
+  });
+});
+
+describe('applySnapshotUpdate', () => {
+  const update = (parts: SnapshotUpdate['parts']): SnapshotUpdate => ({
+    baseCookie: '1',
+    cookie: '2',
+    lastMutationIDChanges: {},
+    parts,
+  });
+  const patchOf = (parts: SnapshotUpdate['parts']) => {
+    const {pullResponse} = snapshotUpdateToPoke(update(parts), schema);
+    if (!('patch' in pullResponse)) {
+      throw new Error('expected a pull response with a patch');
+    }
+    return pullResponse.patch;
+  };
+
+  test('cookies and last mutation IDs', () => {
+    expect(
+      snapshotUpdateToPoke(
+        {
+          baseCookie: null,
+          cookie: '2',
+          lastMutationIDChanges: {c1: 3, c2: 1},
+          parts: [],
+        },
+        schema,
+      ),
+    ).toEqual({
+      baseCookie: null,
+      pullResponse: {
+        cookie: '2',
+        lastMutationIDChanges: {c1: 3, c2: 1},
+        patch: [],
+      },
+    });
+  });
+
+  test('rows of a table of the schema', () => {
+    expect(
+      patchOf([
+        {
+          rowsPatch: [
+            {
+              op: 'put',
+              tableName: 'issue',
+              value: {id: 'i1', title: 'a', notInSchema: 1},
+            },
+            {
+              op: 'update',
+              tableName: 'issue',
+              id: {id: 'i2'},
+              merge: {title: 'b'},
+              constrain: ['id', 'title'],
+            },
+            {op: 'update', tableName: 'issue', id: {id: 'i3'}},
+            {op: 'del', tableName: 'issue', id: {id: 'i4'}},
+          ],
+        },
+      ]),
+    ).toEqual([
+      {
+        op: 'put',
+        key: 'e/issue/i1',
+        value: {id: 'i1', title: 'a', notInSchema: 1},
+      },
+      {
+        op: 'update',
+        key: 'e/issue/i2',
+        merge: {title: 'b'},
+        constrain: ['id', 'title'],
+      },
+      {op: 'update', key: 'e/issue/i3', merge: undefined, constrain: undefined},
+      {op: 'del', key: 'e/issue/i4'},
+    ]);
+  });
+
+  test('a compound primary key is hashed in the order of the schema', () => {
+    const key = toPrimaryKeyString('issueLabel', ['issueID', 'labelID'], {
+      issueID: 'i1',
+      labelID: 'l1',
+    });
+    expect(key).toBe('e/issueLabel/139976146940794883839417541154829961763');
+    expect(
+      patchOf([
+        {
+          rowsPatch: [
+            {
+              op: 'put',
+              tableName: 'issueLabel',
+              value: {labelID: 'l1', issueID: 'i1'},
+            },
+            {
+              op: 'update',
+              tableName: 'issueLabel',
+              id: {labelID: 'l1', issueID: 'i1'},
+              merge: {extra: 1},
+            },
+            {
+              op: 'del',
+              tableName: 'issueLabel',
+              id: {labelID: 'l1', issueID: 'i1'},
+            },
+          ],
+        },
+      ]),
+    ).toEqual([
+      {op: 'put', key, value: {labelID: 'l1', issueID: 'i1'}},
+      {op: 'update', key, merge: {extra: 1}},
+      {op: 'del', key},
+    ]);
+  });
+
+  test('rows of aggregate tables', () => {
+    const relationshipKey = aggregateRowKey('aggregate:q2:labels', {
+      issueID: 'i1',
+    });
+    expect(relationshipKey.startsWith('a/q2:labels/')).toBe(true);
+    expect(
+      patchOf([
+        {
+          rowsPatch: [
+            {
+              op: 'put',
+              tableName: 'aggregate:q1',
+              value: {['_0_key']: 0, ['_0_value']: 3, ['_0_version']: 'a1'},
+            },
+            {
+              op: 'update',
+              tableName: 'aggregate:q1',
+              id: {['_0_key']: 0},
+              merge: {['_0_value']: 4},
+              constrain: ['_0_key', '_0_value'],
+            },
+            {op: 'del', tableName: 'aggregate:q1', id: {['_0_key']: 0}},
+            {
+              op: 'put',
+              tableName: 'aggregate:q2:labels',
+              value: {issueID: 'i1', ['_0_value']: 2, ['_0_version']: 'a1'},
+            },
+            {
+              op: 'del',
+              tableName: 'aggregate:q2:labels',
+              id: {issueID: 'i1'},
+            },
+          ],
+        },
+      ]),
+    ).toEqual([
+      {
+        op: 'put',
+        key: 'a/q1/0',
+        value: {['_0_key']: 0, ['_0_value']: 3, ['_0_version']: 'a1'},
+      },
+      {
+        op: 'update',
+        key: 'a/q1/0',
+        merge: {['_0_value']: 4},
+        constrain: ['_0_key', '_0_value'],
+      },
+      {op: 'del', key: 'a/q1/0'},
+      {
+        op: 'put',
+        key: relationshipKey,
+        value: {issueID: 'i1', ['_0_value']: 2, ['_0_version']: 'a1'},
+      },
+      {op: 'del', key: relationshipKey},
+    ]);
+  });
+
+  test('desired queries of several clients, in the order of the object', () => {
+    expect(
+      patchOf([
+        {
+          desiredQueriesPatches: {
+            c2: [
+              {op: 'put', hash: 'h1', ttl: 1000},
+              {op: 'del', hash: 'h2'},
+            ],
+            c1: [{op: 'put', hash: 'h1'}],
+          },
+        },
+      ]),
+    ).toEqual([
+      {op: 'put', key: 'd/c2/h1', value: null},
+      {op: 'del', key: 'd/c2/h2'},
+      {op: 'put', key: 'd/c1/h1', value: null},
+    ]);
+  });
+
+  test('got queries', () => {
+    expect(
+      patchOf([
+        {
+          gotQueriesPatch: [
+            {op: 'put', hash: 'h1'},
+            {op: 'del', hash: 'h2'},
+          ],
+        },
+      ]),
+    ).toEqual([
+      {op: 'put', key: 'g/h1', value: null},
+      {op: 'del', key: 'g/h2'},
+    ]);
+  });
+
+  test('mutation results', () => {
+    expect(
+      patchOf([
+        {
+          mutationsPatch: [
+            {
+              op: 'put',
+              mutation: {id: {clientID: 'c1', id: 1}, result: {data: 1}},
+            },
+            {
+              op: 'put',
+              mutation: {
+                id: {clientID: 'c2', id: 7},
+                result: {error: 'app', message: 'no'},
+              },
+            },
+            {op: 'del', id: {clientID: 'c1', id: 1}},
+          ],
+        },
+      ]),
+    ).toEqual([
+      {op: 'put', key: 'm/c1/1', value: {data: 1}},
+      {op: 'put', key: 'm/c2/7', value: {error: 'app', message: 'no'}},
+      {op: 'del', key: 'm/c1/1'},
+    ]);
+  });
+
+  test('a part is desired queries, got queries, rows, then mutation results; parts are in order', () => {
+    expect(
+      patchOf([
+        {
+          // Written in another order than they apply in.
+          mutationsPatch: [{op: 'del', id: {clientID: 'c1', id: 1}}],
+          rowsPatch: [{op: 'del', tableName: 'issue', id: {id: 'i1'}}],
+          gotQueriesPatch: [{op: 'put', hash: 'h1'}],
+          desiredQueriesPatches: {c1: [{op: 'put', hash: 'h1'}]},
+        },
+        {},
+        {
+          rowsPatch: [
+            {op: 'put', tableName: 'issue', value: {id: 'i1', title: 'a'}},
+          ],
+          desiredQueriesPatches: {c1: [{op: 'del', hash: 'h1'}]},
+        },
+      ]),
+    ).toEqual([
+      {op: 'put', key: 'd/c1/h1', value: null},
+      {op: 'put', key: 'g/h1', value: null},
+      {op: 'del', key: 'e/issue/i1'},
+      {op: 'del', key: 'm/c1/1'},
+      {op: 'del', key: 'd/c1/h1'},
+      {op: 'put', key: 'e/issue/i1', value: {id: 'i1', title: 'a'}},
+    ]);
+  });
+
+  test('every clear is one clear, where its change is', () => {
+    expect(
+      patchOf([
+        {
+          desiredQueriesPatches: {
+            c1: [{op: 'put', hash: 'h1'}, {op: 'clear'}],
+            c2: [{op: 'put', hash: 'h2'}],
+          },
+          gotQueriesPatch: [{op: 'clear'}, {op: 'put', hash: 'h1'}],
+          rowsPatch: [
+            {op: 'put', tableName: 'issue', value: {id: 'i1', title: 'a'}},
+            {op: 'clear'},
+            {op: 'put', tableName: 'issue', value: {id: 'i2', title: 'b'}},
+          ],
+        },
+      ]),
+    ).toEqual([
+      {op: 'put', key: 'd/c1/h1', value: null},
+      {op: 'clear'},
+      {op: 'put', key: 'd/c2/h2', value: null},
+      {op: 'clear'},
+      {op: 'put', key: 'g/h1', value: null},
+      {op: 'put', key: 'e/issue/i1', value: {id: 'i1', title: 'a'}},
+      {op: 'clear'},
+      {op: 'put', key: 'e/issue/i2', value: {id: 'i2', title: 'b'}},
+    ]);
+  });
+
+  test('a primary key value that cannot be in a key throws', () => {
+    expect(() =>
+      patchOf([
+        {
+          rowsPatch: [
+            {op: 'put', tableName: 'issue', value: {id: null, title: 'a'}},
+          ],
+        },
+      ]),
+    ).toThrow(
+      (() => {
+        try {
+          toPrimaryKeyString('issue', ['id'], {id: null, title: 'a'});
+        } catch (e) {
+          return e as Error;
+        }
+        throw new Error('expected toPrimaryKeyString to throw');
+      })(),
+    );
+  });
+
+  test('pokes Replicache with the converted update and resolves when the poke does', async () => {
+    let resolvePoke = () => {};
+    const poke = vi.fn(
+      () =>
+        new Promise<void>(resolve => {
+          resolvePoke = resolve;
+        }),
+    );
+    const store = new ReplicacheClientStore(
+      {
+        experimentalWatch: () => () => {},
+        query: () => Promise.reject(new Error('unexpected read')),
+        poke,
+      },
+      schema,
+    );
+    const u = update([
+      {rowsPatch: [{op: 'del', tableName: 'issue', id: {id: 'i1'}}]},
+    ]);
+    let applied = false;
+    const p = store.applySnapshotUpdate(u).then(() => {
+      applied = true;
+    });
+    expect(poke).toHaveBeenCalledTimes(1);
+    expect(poke).toHaveBeenCalledWith(snapshotUpdateToPoke(u, schema));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(applied).toBe(false);
+    resolvePoke();
+    await p;
+    expect(applied).toBe(true);
+  });
+
+  test('rejects with what the poke rejects with, and with what the conversion throws', async () => {
+    const pokeError = new Error('unexpected base cookie for poke: {}');
+    const poke = vi.fn(() => Promise.reject(pokeError));
+    const store = new ReplicacheClientStore(
+      {
+        experimentalWatch: () => () => {},
+        query: () => Promise.reject(new Error('unexpected read')),
+        poke,
+      },
+      schema,
+    );
+    await expect(store.applySnapshotUpdate(update([]))).rejects.toBe(pokeError);
+
+    poke.mockClear();
+    await expect(
+      store.applySnapshotUpdate(
+        update([
+          {
+            rowsPatch: [
+              {op: 'put', tableName: 'issue', value: {id: null, title: 'a'}},
+            ],
+          },
+        ]),
+      ),
+    ).rejects.toThrow();
+    expect(poke).not.toHaveBeenCalled();
+  });
+
+  test('over Replicache: stores the keys, clear removes all of them, and a wrong base cookie rejects', async () => {
+    const rep = await newRep();
+    const store = new ReplicacheClientStore(rep, schema);
+    const entries = () => rep.query(tx => tx.scan().entries().toArray());
+
+    await store.applySnapshotUpdate({
+      baseCookie: null,
+      cookie: '1',
+      lastMutationIDChanges: {},
+      parts: [
+        {
+          desiredQueriesPatches: {c1: [{op: 'put', hash: 'h1'}]},
+          gotQueriesPatch: [{op: 'put', hash: 'h1'}],
+          rowsPatch: [
+            {op: 'put', tableName: 'issue', value: {id: 'i1', title: 'a'}},
+            {
+              op: 'put',
+              tableName: 'aggregate:q1',
+              value: {['_0_key']: 0, ['_0_value']: 3},
+            },
+          ],
+          mutationsPatch: [
+            {op: 'put', mutation: {id: {clientID: 'c1', id: 1}, result: {}}},
+          ],
+        },
+      ],
+    });
+    await store.applySnapshotUpdate({
+      baseCookie: '1',
+      cookie: '2',
+      lastMutationIDChanges: {},
+      parts: [
+        {
+          rowsPatch: [
+            {
+              op: 'update',
+              tableName: 'issue',
+              id: {id: 'i1'},
+              merge: {title: 'b'},
+            },
+          ],
+        },
+      ],
+    });
+    expect(await entries()).toEqual([
+      ['a/q1/0', {['_0_key']: 0, ['_0_value']: 3}],
+      ['d/c1/h1', null],
+      ['e/issue/i1', {id: 'i1', title: 'b'}],
+      ['g/h1', null],
+      ['m/c1/1', {}],
+    ]);
+
+    await expect(
+      store.applySnapshotUpdate({
+        baseCookie: 'not the cookie',
+        cookie: '3',
+        lastMutationIDChanges: {},
+        parts: [],
+      }),
+    ).rejects.toThrow('unexpected base cookie for poke');
+
+    // The clear is in the got queries; it removes the keys of every kind.
+    await store.applySnapshotUpdate({
+      baseCookie: '2',
+      cookie: '3',
+      lastMutationIDChanges: {},
+      parts: [
+        {
+          gotQueriesPatch: [{op: 'clear'}],
+          rowsPatch: [
+            {op: 'put', tableName: 'issue', value: {id: 'i2', title: 'c'}},
+          ],
+        },
+      ],
+    });
+    expect(await entries()).toEqual([['e/issue/i2', {id: 'i2', title: 'c'}]]);
   });
 });
