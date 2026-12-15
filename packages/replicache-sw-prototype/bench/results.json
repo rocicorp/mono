@@ -1,0 +1,23 @@
+{
+  "samples": 1,
+  "results": {
+    "tab B makes 10 mutations, tab A (10 pending) sees them": {
+      "replicache": [
+        {
+          "total": 148.80000000004657,
+          "mutate": 34.100000000034925,
+          "persist": 72.20000000001164,
+          "deliver": 42.5
+        }
+      ],
+      "prototype": [
+        {
+          "total": 2.699999999953434,
+          "mutate": 2.3999999999650754,
+          "persist": 0,
+          "deliver": 0.29999999998835847
+        }
+      ]
+    }
+  }
+}
