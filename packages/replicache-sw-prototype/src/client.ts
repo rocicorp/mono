@@ -15,6 +15,7 @@ import {
   type Port,
   type Puller,
   type Pusher,
+  type Query,
   type Request,
   type Up,
 } from './protocol.ts';
@@ -320,6 +321,10 @@ export class Rep<M extends Mutators> {
   #unacked: Mutation[] = [];
   #lastMutationID = 0;
 
+  readonly #desired = new Map<string, number>();
+  #got = new Set<string>();
+  #gotWaiters: (() => void)[] = [];
+
   /** Hub messages not applied yet. */
   readonly #inbox: Down[] = [];
   readonly #reads = new Map<number, Resolver<Entry[]>>();
@@ -381,7 +386,7 @@ export class Rep<M extends Mutators> {
       this.#inbox.push(data);
       void this.#run(() => Promise.resolve()).then(resolve);
     };
-    port.postMessage({type: 'hello', lockName});
+    port.postMessage({type: 'hello', clientID: this.clientID, lockName});
 
     const mutate: Record<string, (args: JSONValue) => Promise<unknown>> = {};
     for (const name of Object.keys(mutators)) {
@@ -431,6 +436,40 @@ export class Rep<M extends Mutators> {
 
   pull(): void {
     this.#port.postMessage({type: 'pull'});
+  }
+
+  /**
+   * Asks for `query` to be kept in sync, for servers that sync queries. It
+   * stays wanted until every caller that asked has called what this returns.
+   */
+  desire(query: Query): () => void {
+    const {hash} = query;
+    const count = this.#desired.get(hash) ?? 0;
+    this.#desired.set(hash, count + 1);
+    if (count === 0) {
+      this.#port.postMessage({type: 'queries', put: [query]});
+    }
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const left = this.#desired.get(hash)! - 1;
+      if (left > 0) {
+        this.#desired.set(hash, left);
+      } else {
+        this.#desired.delete(hash);
+        this.#port.postMessage({type: 'queries', del: [hash]});
+      }
+    };
+  }
+
+  /** Resolves once the rows of the query with `hash` are here. */
+  async got(hash: string): Promise<void> {
+    while (!this.#got.has(hash)) {
+      await new Promise<void>(resolve => this.#gotWaiters.push(resolve));
+    }
   }
 
   /** Does for the hub what the hub cannot do itself. */
@@ -568,6 +607,7 @@ export class Rep<M extends Mutators> {
         case 'init':
           this.#version = message.version;
           this.#acked = message.pending;
+          this.#setGot(message.got);
           break;
 
         case 'mutation':
@@ -591,6 +631,9 @@ export class Rep<M extends Mutators> {
           this.#version++;
           // The overlay was computed on the previous snapshot.
           this.#replayed = undefined;
+          if (message.got) {
+            this.#setGot(message.got);
+          }
           break;
         }
 
@@ -599,6 +642,11 @@ export class Rep<M extends Mutators> {
           break;
       }
     }
+  }
+
+  #setGot(hashes: string[]): void {
+    this.#got = new Set(hashes);
+    this.#gotWaiters.splice(0).forEach(resolve => resolve());
   }
 
   /** Remembers what `key` holds now, before it changes. */

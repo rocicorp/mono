@@ -17,6 +17,11 @@ export type ConnectOptions<M extends Mutators> = {
   pusher?: Pusher | undefined;
   puller?: Puller | undefined;
   /**
+   * A Zero server, for example `wss://zero.example.com`. Instead of pushing
+   * and pulling, the worker holds one WebSocket to it for all tabs.
+   */
+  zero?: string | undefined;
+  /**
    * `'idb'` (the default) and `'mem'` are run inside the worker. A URL is a
    * module the worker loads, exporting `create(name)`. An object with
    * `create` is what `kvStore` takes today: its store stays in the tabs, and
@@ -41,6 +46,7 @@ export async function connect<M extends Mutators>(
     // A function wins over a URL, as in Replicache.
     pushURL: options.pusher ? undefined : absolute(options.pushURL),
     pullURL: options.puller ? undefined : absolute(options.pullURL),
+    zero: options.zero,
     schemaVersion,
     pullInterval,
     kvStore: inTab

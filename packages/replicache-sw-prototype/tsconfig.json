@@ -4,6 +4,7 @@
     "module": "nodenext",
     "lib": ["es2024", "dom", "dom.iterable", "webworker"],
     "strict": true,
+    "exactOptionalPropertyTypes": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,

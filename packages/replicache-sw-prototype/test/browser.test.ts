@@ -128,8 +128,13 @@ try {
   await a.close();
 
   await step('with functions, the tab makes the requests', async () => {
-    server.state.from.length = 0;
     const t = await open('?net=tab');
+    // The worker of the tabs just closed may still be finishing a request.
+    await t.waitForFunction(async () => {
+      const {held} = await navigator.locks.query();
+      return held!.filter(l => l.name!.startsWith('rep-db')).length === 1;
+    });
+    server.state.from.length = 0;
     await t.click('#inc');
     await t.waitForFunction(() => (window as any).rep.unackedCount === 0);
     await t.evaluate(() => (window as any).rep.pull());
@@ -223,6 +228,46 @@ try {
     // The increment was never pushed, and nothing kept it.
     await count(a, n);
     assert.equal(await pending(a), 0);
+  });
+
+  await a.close();
+  await b.close();
+  const zero = (query = '') => open(`zero.html${query}`);
+
+  await step('Zero: two tabs, one WebSocket, held by the worker', async () => {
+    a = await zero();
+    b = await zero();
+    await a.click('#inc');
+    await count(b, 1);
+    await b.click('#inc');
+    await count(a, 2);
+    await a.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    assert.deepEqual(server.zero.entries(), [['e/counter/c', {id: 'c', n: 2}]]);
+    assert.equal(server.zero.opened, 1);
+    assert.equal(server.zero.connections.size, 1);
+  });
+
+  await step('Zero: the socket outlives the tab that opened the worker', async () => {
+    await a.close();
+    await b.click('#inc');
+    await b.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    assert.equal(server.zero.opened, 1);
+    assert.deepEqual(server.zero.entries(), [['e/counter/c', {id: 'c', n: 3}]]);
+  });
+
+  await step('Zero: mutations made with the server away survive and are sent', async () => {
+    server.zero.down = true;
+    server.zero.dropAll();
+    await b.click('#inc');
+    await count(b, 4);
+    await b.waitForFunction(() => (window as any).rep.unackedCount === 0);
+    await b.close();
+    assert.deepEqual(server.zero.entries(), [['e/counter/c', {id: 'c', n: 3}]]);
+    server.zero.down = false;
+    a = await zero();
+    await count(a, 4);
+    await a.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    assert.deepEqual(server.zero.entries(), [['e/counter/c', {id: 'c', n: 4}]]);
   });
 
   console.log('all browser steps passed');

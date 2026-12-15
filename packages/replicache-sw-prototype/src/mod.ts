@@ -3,6 +3,7 @@ export type {Mutators, ReadTx, WriteTx} from './client.ts';
 export {Hub} from './hub.ts';
 export {ProxyStore} from './proxy-store.ts';
 export {Tabs} from './tabs.ts';
+export {rowKey, zeroLink, type Socket} from './zero-link.ts';
 export type {HubOptions} from './hub.ts';
 export type * from './protocol.ts';
 export {localPorts} from './protocol.ts';

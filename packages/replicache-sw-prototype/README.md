@@ -62,6 +62,16 @@ browser froze it, the next request goes to another tab. There is no leader
 election: the SharedWorker is the one coordinator by construction, and
 picking a tab is its decision alone.
 
+**A socket instead** (`src/zero-link.ts`). Pushing and pulling is one way to
+keep the hub and the server up to date; the hub only knows a `Link`. The
+other one built is Zero's way: one WebSocket for the client group, held by
+the hub. The hub is one more client to the server, with an ID of its own. It
+asks for the union of the queries the tabs want (`rep.desire(query)`), sends
+the mutations of all tabs, each under the ID of the tab that made it, and
+applies each poke once for all of them. After a reconnect it sends what is
+pending again. It tells the server about tabs that are gone once nothing of
+theirs is pending. Message shapes are zero-protocol's own types.
+
 **Tab** (`src/client.ts`). Reads rows of the snapshot from the hub when a
 transaction needs them, by key or by key prefix, and keeps what it has read.
 On top is an overlay with the writes of all pending mutations: first those
@@ -134,7 +144,7 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 1,759 lines (`src/`). That number is not comparable
+The prototype's core is 2,259 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
@@ -182,6 +192,16 @@ tab that other tabs depend on, with failover.
 - Two clients share an in-process hub with `MessageChannel`, `SharedWorker`,
   `structuredClone`, IndexedDB, `crypto`, `fetch`, `navigator` and
   `Promise.withResolvers` all removed from the environment.
+- With the socket link against a mock Zero server (`demo/zero-backend.ts`):
+  two tabs make one connection; the server sees one client wanting the union
+  of their queries; rows nobody asked for do not arrive, and rows only a
+  closed tab wanted are removed; mutations arrive under each tab's own ID;
+  a dropped socket loses and doubles nothing; a new hub pushes what closed
+  tabs left behind and then reports them gone. 6 fuzz seeds with drops and
+  hub restarts. Three injected bugs each fail these tests. In Chromium, two
+  tabs share one real WebSocket held by the worker, it outlives the tab that
+  started the worker, and mutations made while the server is away survive
+  every tab closing.
 - Fuzz, 8 seeds x 300 steps of random mutations, tabs opening and closing,
   outages and worker restarts: no mutation lost or applied twice, all tabs,
   their subscriptions' last values and storage equal the server, log empty.
@@ -300,8 +320,14 @@ since they run in the tab on a data structure the prototype does not have.
 4. **Version skew.** Two builds with different worker URLs make two workers.
    Here the second waits on the lock forever. It needs an `onUpdateNeeded`
    equivalent, and a rule for what happens if old tabs never reload.
-5. **Zero.** zero-client opens a connection per client with per-client
-   queries. One connection in a worker is a protocol redesign, not evaluated.
+5. **Zero.** The socket link shows the hub's side works against a mock. It
+   was not run against zero-cache, which I did not read: whether it accepts
+   mutations from client IDs that never connected is the first thing to
+   check. The link reads pokes as JSON parts, which the protocol stopped
+   sending at version 52 in favor of binary chunks. Not built: auth, ping,
+   `update` row ops, mutation results, the client schema, query expiry, and
+   everything on the tab's side of Zero, where queries run over rows held in
+   memory in full, so neither lazy rows nor forgetting apply there.
 6. **Deployment.** A separate worker script: bundler support, CSP
    `worker-src`, harder debugging.
 7. **The tab that talks to the server**, when `pusher` or `puller` are

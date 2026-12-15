@@ -7,6 +7,7 @@ import {httpPuller, httpPusher} from './http.ts';
 import {ProxyStore} from './proxy-store.ts';
 import {Storage} from './storage.ts';
 import {Tabs} from './tabs.ts';
+import {zeroLink} from './zero-link.ts';
 
 declare const self: SharedWorkerGlobalScope;
 
@@ -21,6 +22,8 @@ export type WorkerConfig = {
   /** Absolute. If given, the worker calls the server itself. */
   pushURL?: string | undefined;
   pullURL?: string | undefined;
+  /** A Zero server. The worker then holds the one WebSocket to it. */
+  zero?: string | undefined;
 } & Pick<HubOptions, 'schemaVersion' | 'pullInterval'>;
 
 // The config is the worker's name, so tabs that disagree about it get
@@ -61,6 +64,7 @@ const hub = new Promise<Hub>(resolve => {
         whenGone: whenLockFree,
         pusher: pushURL === undefined ? undefined : httpPusher(pushURL),
         puller: pullURL === undefined ? undefined : httpPuller(pullURL),
+        link: config.zero === undefined ? undefined : zeroLink({server: config.zero}),
       }),
     );
     await new Promise(() => {});

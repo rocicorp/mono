@@ -58,12 +58,20 @@ export type Request =
    */
   | {seq: number; put: [key: string, value: JSONValue][]; del: string[]};
 
+/**
+ * Something a tab wants the server to keep in sync, for servers that sync
+ * queries, not everything. `hash` identifies it; the rest is for the server.
+ */
+export type Query = {hash: string; name?: string; args?: JSONValue[]};
+
 export type Pusher = (request: PushRequest) => Promise<void>;
 export type Puller = (request: PullRequest) => Promise<PullResponse>;
 
 /** Tab -> hub. */
 export type Up =
-  | {type: 'hello'; lockName?: string | undefined}
+  | {type: 'hello'; clientID: string; lockName?: string | undefined}
+  /** Changes what this tab wants synced. What all tabs want is the union. */
+  | {type: 'queries'; put?: Query[]; del?: string[]}
   | {type: 'mutate'; mutation: Mutation}
   | {type: 'pull'}
   | {type: 'bye'}
@@ -76,7 +84,14 @@ export type Up =
 
 /** Hub -> tab. A port delivers these in the hub's canonical order. */
 export type Down =
-  | {type: 'init'; clientGroupID: string; version: number; pending: Mutation[]}
+  | {
+      type: 'init';
+      clientGroupID: string;
+      version: number;
+      pending: Mutation[];
+      /** Hashes of the queries whose rows the snapshot holds. */
+      got: string[];
+    }
   /**
    * The answer to a `read`. It is not ordered with the other messages by the
    * tab, so it says which `version` of the snapshot it was read from.
@@ -93,6 +108,8 @@ export type Down =
       type: 'sync';
       patch: PatchOp[];
       lastMutationIDChanges: Record<string, number>;
+      /** If it changed: all of what `init` has as `got`. */
+      got?: string[];
     };
 
 /** The part of MessagePort both sides use. See also `localPorts`. */
