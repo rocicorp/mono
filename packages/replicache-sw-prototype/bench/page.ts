@@ -14,8 +14,6 @@ import {
 import {connect} from '../src/browser.ts';
 import {IDBStore} from '../../replicache/src/kv/idb-store.ts';
 import {
-  httpPuller,
-  httpPusher,
   Storage,
   type JSONValue,
   type WriteTx,
@@ -59,8 +57,8 @@ const prototype = (name: string) =>
     name,
     pullInterval: null,
     mutators,
-    pusher: httpPusher('/push'),
-    puller: httpPuller('/pull'),
+    pushURL: '/push',
+    pullURL: '/pull',
     // The proxied variant keeps the same data in a store that is in the tab.
     kvStore: proxied ? {create: storeName => new IDBStore(storeName)} : 'idb',
   });

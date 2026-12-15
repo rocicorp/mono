@@ -16,6 +16,8 @@ import {
   type Entry,
   type JSONValue,
   type Puller,
+  type PullRequest,
+  type PushRequest,
   type Up,
 } from '../src/mod.ts';
 
@@ -42,6 +44,8 @@ class CountingStorage extends Storage {
  */
 type Mode = 'worker' | 'tab';
 let mode: Mode = 'worker';
+/** The hub calls the server itself, as it does when given URLs. */
+let direct = false;
 
 /** Every scenario has to hold wherever the store is. */
 function scenario(name: string, fn: () => Promise<void>) {
@@ -89,7 +93,15 @@ class World {
     this.storage = new CountingStorage(
       mode === 'tab' ? new ProxyStore(tabs) : new MemStore(this.storeName),
     );
+    const network = direct
+      ? {
+          pusher: (r: PushRequest) => this.call(() => this.backend.push(r)),
+          puller: (r: PullRequest) =>
+            this.call(() => this.backend.pull(r as never)),
+        }
+      : {};
     this.hub = new Hub(this.storage, {
+      ...network,
       pushDelay: 1,
       tabs,
       retryDelay: 2,
@@ -163,8 +175,9 @@ const get = (tab: Tab, key: string) => tab.query(tx => tx.get(key));
 
 let world: World;
 
-async function setup(m?: Mode) {
+async function setup(m?: Mode, network: 'tabs' | 'hub' = 'tabs') {
   mode = m ?? mode;
+  direct = network === 'hub';
   world = new World();
   await world.openHub();
   return world;
@@ -518,6 +531,27 @@ scenario('what subscriptions read is kept and they still hear of changes', async
   assert.equal(await get(a, 'row/5'), 'x');
 });
 
+test('given the means, the hub talks to the server and asks no tab', async () => {
+  const w = await setup('worker', 'hub');
+  const a = w.openTab();
+  // Not even a tab that would never answer gets in the way.
+  const frozen = w.openTab({puller: () => new Promise(() => {})});
+  await frozen.mutate.increment({key: 'n', delta: 1});
+  await a.mutate.increment({key: 'n', delta: 1});
+  await w.settled();
+  assert.deepEqual(w.backend.entries(), [['n', 2]]);
+  assert.equal(await get(a, 'n'), 2);
+
+  w.online = false;
+  await a.mutate.increment({key: 'n', delta: 1});
+  await until(() => a.unackedCount === 0);
+  assert.equal(a.pendingCount, 1);
+  w.online = true;
+  await w.settled();
+  assert.deepEqual(w.backend.entries(), [['n', 3]]);
+  assert.deepEqual(w.asked, []);
+});
+
 /** A store that takes its time before each write, like a tab that was frozen. */
 const slow = (store: Store, delay: () => number): Store => ({
   read: () => store.read(),
@@ -584,7 +618,8 @@ function random(seed: number) {
 
 for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
   scenario(`fuzz ${seed}: nothing lost, nothing doubled, all tabs agree`, async () => {
-    const w = await setup();
+    // Seeds 3 and 4 with the hub talking to the server itself.
+    const w = await setup(undefined, seed === 3 || seed === 4 ? 'hub' : 'tabs');
     const rand = random(seed);
     const pick = <T>(items: Iterable<T>) => {
       const array = [...items];

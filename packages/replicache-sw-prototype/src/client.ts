@@ -333,9 +333,12 @@ export class Rep<M extends Mutators> {
   constructor(options: {
     port: Port<Up, Down>;
     mutators: M;
-    /** Called when the hub picks this tab to talk to the server. */
-    pusher: Pusher;
-    puller: Puller;
+    /**
+     * Called when the hub picks this tab to talk to the server. Not needed
+     * if the hub was given the means to do that itself.
+     */
+    pusher?: Pusher | undefined;
+    puller?: Puller | undefined;
     /**
      * A store object, if the hub is in a worker and cannot have it. The hub
      * then keeps its data in this tab's store, or another tab's.
@@ -433,12 +436,22 @@ export class Rep<M extends Mutators> {
   /** Does for the hub what the hub cannot do itself. */
   async #serve(
     request: Request,
-    options: {pusher: Pusher; puller: Puller; store?: Store | undefined},
+    options: {
+      pusher?: Pusher | undefined;
+      puller?: Puller | undefined;
+      store?: Store | undefined;
+    },
   ): Promise<unknown> {
     if ('push' in request) {
+      if (!options.pusher) {
+        throw new Error('this tab has no pusher');
+      }
       return options.pusher(request.push);
     }
     if ('pull' in request) {
+      if (!options.puller) {
+        throw new Error('this tab has no puller');
+      }
       return options.puller(request.pull);
     }
     const store = options.store;

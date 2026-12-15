@@ -12,12 +12,14 @@ const types: Record<string, string> = {
 /** Serves the demo page and a push/pull backend. `failing` simulates an outage. */
 export async function start(port: number) {
   const backend = new Backend();
-  const state = {failing: false};
+  // `from`: the Referer of each push and pull, which says who made it.
+  const state = {failing: false, from: [] as string[]};
 
   const server = createServer(async (req, res) => {
     const {pathname} = new URL(req.url!, 'http://localhost');
     try {
       if (req.method === 'POST') {
+        state.from.push(req.headers.referer ?? '');
         if (state.failing) {
           res.writeHead(503).end();
           return;

@@ -6,15 +6,20 @@ import {mutators} from './mutators.ts';
 const $ = (id: string) => document.getElementById(id)!;
 
 // ?store=mem, ?store=tab or ?store=url picks another kind of store.
-const kind = new URLSearchParams(location.search).get('store') ?? 'idb';
+// ?net=tab makes the tabs talk to the server, as with a custom pusher.
+const params = new URLSearchParams(location.search);
+const kind = params.get('store') ?? 'idb';
+const network =
+  params.get('net') === 'tab'
+    ? {pusher: httpPusher('/push'), puller: httpPuller('/pull')}
+    : {pushURL: '/push', pullURL: '/pull'};
 const rep = await connect({
   // Next to this script in demo/out, see the build script.
   workerURL: new URL('../src/worker.js', import.meta.url),
-  name: `demo-${kind}`,
+  name: `demo-${kind}${params.get("net") === "tab" ? "-net-tab" : ""}`,
   pullInterval: 2000,
   mutators,
-  pusher: httpPusher('/push'),
-  puller: httpPuller('/pull'),
+  ...network,
   kvStore:
     kind === 'tab'
       ? {create}

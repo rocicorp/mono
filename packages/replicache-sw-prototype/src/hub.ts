@@ -4,7 +4,9 @@ import {
   type Entry,
   type Message,
   type Port,
+  type Puller,
   type PullResponse,
+  type Pusher,
   type Up,
 } from './protocol.ts';
 import type {LogEntry, Meta, Storage} from './storage.ts';
@@ -17,6 +19,12 @@ export type HubOptions = {
   pullInterval?: number | null | undefined;
   /** First retry delay after a failed sync. Doubles up to 64x. */
   retryDelay?: number | undefined;
+  /**
+   * How to reach the server from where the hub runs. Without one, the hub
+   * asks a tab to call the function the app gave it there.
+   */
+  pusher?: Pusher | undefined;
+  puller?: Puller | undefined;
   /** How long a tab gets to answer a push or pull before another is asked. */
   requestTimeout?: number | undefined;
   /** Pass the one a `ProxyStore` uses, so that both ask the same tabs. */
@@ -41,6 +49,8 @@ export class Hub {
   readonly #storage: Storage;
   readonly #options: HubOptions;
   readonly #tabs: Tabs;
+  readonly #push: Pusher;
+  readonly #pull: Puller;
   /** The tabs that have been sent `init`, and so get every change after it. */
   readonly #ports = new Set<TabPort>();
   #meta!: Meta;
@@ -62,7 +72,12 @@ export class Hub {
   constructor(storage: Storage, options: HubOptions = {}) {
     this.#storage = storage;
     this.#options = options;
-    this.#tabs = options.tabs ?? new Tabs(options.requestTimeout);
+    const tabs = options.tabs ?? new Tabs(options.requestTimeout);
+    this.#tabs = tabs;
+    this.#push = options.pusher ?? (async push => void (await tabs.request({push})));
+    this.#pull =
+      options.puller ??
+      (pull => tabs.request({pull}) as Promise<PullResponse>);
     this.#tail = this.ready = this.#load();
     const {pullInterval = 60_000} = options;
     if (pullInterval !== null) {
@@ -202,13 +217,9 @@ export class Hub {
         };
         if (this.#log.length > 0) {
           const mutations = this.#log.map(e => e.mutation);
-          await this.#tabs.request({
-            push: {...common, pushVersion: 1, mutations},
-          });
+          await this.#push({...common, pushVersion: 1, mutations});
         }
-        const response = (await this.#tabs.request({
-          pull: {...common, pullVersion: 1, cookie},
-        })) as PullResponse;
+        const response = await this.#pull({...common, pullVersion: 1, cookie});
         await this.#serial(() => this.#applyPull(response));
       } while (this.#syncAgain && !this.#closed);
       this.#failures = 0;

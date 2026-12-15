@@ -8,8 +8,14 @@ export type ConnectOptions<M extends Mutators> = {
   workerURL: string | URL;
   name: string;
   mutators: M;
-  pusher: Pusher;
-  puller: Puller;
+  /**
+   * With a URL the worker calls the server itself, and no tab is involved.
+   * A function has to run in a tab, so the worker asks one to call it.
+   */
+  pushURL?: string | undefined;
+  pullURL?: string | undefined;
+  pusher?: Pusher | undefined;
+  puller?: Puller | undefined;
   /**
    * `'idb'` (the default) and `'mem'` are run inside the worker. A URL is a
    * module the worker loads, exporting `create(name)`. An object with
@@ -27,8 +33,14 @@ export async function connect<M extends Mutators>(
 ): Promise<Rep<M>> {
   const {workerURL, name, kvStore = 'idb', schemaVersion, pullInterval} = options;
   const inTab = typeof kvStore === 'object' && 'create' in kvStore;
+  // The worker would resolve a relative URL against its own script.
+  const absolute = (url: string | undefined) =>
+    url === undefined ? undefined : new URL(url, document.baseURI).href;
   const config: WorkerConfig = {
     name,
+    // A function wins over a URL, as in Replicache.
+    pushURL: options.pusher ? undefined : absolute(options.pushURL),
+    pullURL: options.puller ? undefined : absolute(options.pullURL),
     schemaVersion,
     pullInterval,
     kvStore: inTab

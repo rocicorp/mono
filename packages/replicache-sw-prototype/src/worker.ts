@@ -3,6 +3,7 @@ import {IDBStore} from '../../replicache/src/kv/idb-store.ts';
 import {MemStore} from '../../replicache/src/kv/mem-store.ts';
 import type {Store} from '../../replicache/src/kv/store.ts';
 import {Hub, type HubOptions} from './hub.ts';
+import {httpPuller, httpPusher} from './http.ts';
 import {ProxyStore} from './proxy-store.ts';
 import {Storage} from './storage.ts';
 import {Tabs} from './tabs.ts';
@@ -17,6 +18,9 @@ export type WorkerConfig = {
    * worker loads, exporting `create(name)` that returns a store.
    */
   kvStore: 'idb' | 'mem' | 'tab' | {url: string};
+  /** Absolute. If given, the worker calls the server itself. */
+  pushURL?: string | undefined;
+  pullURL?: string | undefined;
 } & Pick<HubOptions, 'schemaVersion' | 'pullInterval'>;
 
 // The config is the worker's name, so tabs that disagree about it get
@@ -49,7 +53,16 @@ const whenLockFree = (lockName: string) =>
 const hub = new Promise<Hub>(resolve => {
   void navigator.locks.request(`rep-db:${config.name}`, async () => {
     const storage = new Storage(await openStore());
-    resolve(new Hub(storage, {...config, tabs, whenGone: whenLockFree}));
+    const {pushURL, pullURL} = config;
+    resolve(
+      new Hub(storage, {
+        ...config,
+        tabs,
+        whenGone: whenLockFree,
+        pusher: pushURL === undefined ? undefined : httpPusher(pushURL),
+        puller: pullURL === undefined ? undefined : httpPuller(pullURL),
+      }),
+    );
     await new Promise(() => {});
   });
 });

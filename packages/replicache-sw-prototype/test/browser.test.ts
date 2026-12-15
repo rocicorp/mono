@@ -118,8 +118,30 @@ try {
     await c.close();
   });
 
+  await step('with URLs, every request so far came from the worker', async () => {
+    assert.ok(server.state.from.length > 5);
+    const others = server.state.from.filter(r => !r.endsWith('/worker.js'));
+    assert.deepEqual(others, []);
+  });
+
   await b.close();
   await a.close();
+
+  await step('with functions, the tab makes the requests', async () => {
+    server.state.from.length = 0;
+    const t = await open('?net=tab');
+    await t.click('#inc');
+    await t.waitForFunction(() => (window as any).rep.unackedCount === 0);
+    await t.evaluate(() => (window as any).rep.pull());
+    await t.waitForFunction(() => (window as any).rep.pendingCount === 0);
+    assert.equal(new Map(server.backend.entries()).get('count'), 4);
+    assert.ok(server.state.from.length >= 2);
+    assert.deepEqual(
+      server.state.from.filter(r => !r.endsWith('/?net=tab')),
+      [],
+    );
+    await t.close();
+  });
 
   const databases = (page: Page) =>
     page.evaluate(async () =>
@@ -130,7 +152,7 @@ try {
     await page.waitForFunction(() => (window as any).rep.pendingCount === 0);
   };
   // All kinds of store talk to the one server, so the count carries over.
-  let n = 3;
+  let n = 4;
 
   await step('a store object in the tabs: the worker keeps its data there', async () => {
     a = await open('?store=tab');

@@ -54,10 +54,10 @@ the event loop travel as one request.
 In one context (`connectLocal`, React Native) there is no worker and the hub
 uses the store object directly.
 
-**Network.** `pusher` and `puller` stay functions the app gives to the tab,
-as today (`httpPusher` and `httpPuller` are what `pushURL` and `pullURL`
-mean). The hub asks the most recently active tab to call them and waits for
-the answer. If that tab closes, or does not answer in time because the
+**Network.** With `pushURL` and `pullURL` the hub calls the server itself,
+from the worker, and no tab is involved. `pusher` and `puller` functions
+stay with the tab the app gave them to, as today, and only then does the hub
+ask the most recently active tab to call them and wait for the answer. If that tab closes, or does not answer in time because the
 browser froze it, the next request goes to another tab. There is no leader
 election: the SharedWorker is the one coordinator by construction, and
 picking a tab is its decision alone.
@@ -168,8 +168,11 @@ tab that other tabs depend on, with failover.
 - Paged storage equals a plain map under random puts, deletes, clears and
   reloads, with pages small enough to split constantly, and leaves no page
   behind that the directory does not name.
-- Pushes and pulls run in the tab last used. When it closes mid-request, or
-  never answers, another tab finishes the job.
+- Given `pusher` and `puller` functions, pushes and pulls run in the tab last
+  used. When it closes mid-request, or never answers, another tab finishes
+  the job. Given the means itself, the hub asks no tab, and a tab that never
+  answers does not matter. In Chromium the `Referer` of every request shows
+  which made it: the worker script with URLs, the page with functions.
 - Every scenario above and the fuzz run twice: with the store next to the
   hub, and with the hub reaching a store in the tabs through `ProxyStore`.
 - With the store in the tabs: the tab holding the write closes mid-write and
@@ -252,6 +255,14 @@ Median ms (min–max), 5 samples
   transaction. All of it with an idle main thread, which is the best case:
   the store now competes with the app for the tab's thread.
 
+The table is from before the worker made the requests itself. A run after
+that change was noisier (Replicache's own numbers were 15 to 25% higher) and
+showed the same ratios: a 10,000-row pull visible after 465 ms against 332.
+Relative URLs are resolved against the page before they are sent to the
+worker. Whether cookies and other credentials reach a server the same way
+from a SharedWorker as from a page was not tested, and `auth` and `getAuth`
+are not built.
+
 Earlier versions, for the record: sending the whole snapshot to each tab
 made startup take 4 seconds here, and one IndexedDB row per key made pulls
 twice as slow as Replicache.
@@ -293,7 +304,8 @@ since they run in the tab on a data structure the prototype does not have.
    queries. One connection in a worker is a protocol redesign, not evaluated.
 6. **Deployment.** A separate worker script: bundler support, CSP
    `worker-src`, harder debugging.
-7. **The tab that talks to the server** is on the main thread and can be
+7. **The tab that talks to the server**, when `pusher` or `puller` are
+   functions, is on the main thread and can be
    throttled in the background. The hub prefers the tab last used and moves
    on after a timeout, 30 seconds by default. I did not measure how browsers
    treat a background tab holding a Web Lock.
