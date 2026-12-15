@@ -146,7 +146,7 @@ Line counts are from `packages/replicache/src` at `8cdb860`, non-test / test.
   connection loop, pull/push/patch, kv stores. Indexes are not unchanged, see
   below.
 
-The prototype's core is 2,388 lines (`src/`). That number is not comparable
+The prototype's core is 2433 lines (`src/`). That number is not comparable
 to the 17,000 of Replicache: see what is missing below. The fair claim is
 that groups A and B, about a quarter of the source and a larger share of the
 tests, have no counterpart here, and that what replaces them (`#drain`,
@@ -338,8 +338,12 @@ since they run in the tab on a data structure the prototype does not have.
    as zero-client hashes them, client-to-server name mapping, and
    everything on the tab's side of Zero, where queries run over rows held
    in memory in full, so neither lazy rows nor forgetting apply there.
-6. **Deployment.** A separate worker script: bundler support, CSP
-   `worker-src`, harder debugging.
+6. **Deployment.** A separate worker script: CSP `worker-src`, harder
+   debugging, and bundlers. With Vite (`vite/`): the package builds the way
+   Zero's does once the worker's file name is rewritten, and an app built
+   with Vite picks the worker up from `node_modules`. A store module loaded
+   by URL does not survive `vite build`; an app that brings a store writes
+   its own worker script instead (`runWorker`, `createWorker`).
 7. **The tab that talks to the server**, when `pusher` or `puller` are
    functions, is on the main thread and can be
    throttled in the background. The hub prefers the tab last used and moves

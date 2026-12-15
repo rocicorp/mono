@@ -2,10 +2,22 @@ import type {Store} from '../../replicache/src/kv/store.ts';
 import {Rep, type Mutators} from './client.ts';
 import type {HubOptions} from './hub.ts';
 import type {Puller, Pusher} from './protocol.ts';
-import type {WorkerConfig} from './worker.ts';
+import type {WorkerConfig} from './run-worker.ts';
 
 export type ConnectOptions<M extends Mutators> = {
-  workerURL: string | URL;
+  /**
+   * Where the worker script is. Without it, the script is the one next to
+   * this module, which the app's bundler has to find from the line below
+   * that names it.
+   */
+  workerURL?: string | URL | undefined;
+  /**
+   * For a worker script of the app's own, one that calls `runWorker`. Its
+   * bundler finds the script only if the app writes this out in full:
+   * `name => new SharedWorker(new URL('./my-worker.ts', import.meta.url),
+   * {type: 'module', name})`.
+   */
+  createWorker?: ((name: string) => SharedWorker) | undefined;
   name: string;
   mutators: M;
   /**
@@ -29,7 +41,14 @@ export type ConnectOptions<M extends Mutators> = {
    */
   /** See `Rep`. Per tab. */
   cacheLimit?: number | undefined;
-  kvStore?: 'idb' | 'mem' | URL | {create: (name: string) => Store} | undefined;
+  kvStore?:
+    | 'idb'
+    | 'mem'
+    /** The store the app's own worker script passes to `runWorker`. */
+    | 'worker'
+    | URL
+    | {create: (name: string) => Store}
+    | undefined;
 } & Pick<HubOptions, 'schemaVersion' | 'pullInterval'>;
 
 /** Everything a tab does to join: start or find the worker, and hold a lock. */
@@ -55,10 +74,15 @@ export async function connect<M extends Mutators>(
         ? {url: kvStore.href}
         : kvStore,
   };
-  const worker = new SharedWorker(workerURL, {
-    type: 'module',
-    name: JSON.stringify(config),
-  });
+  const workerName = JSON.stringify(config);
+  const worker = options.createWorker
+    ? options.createWorker(workerName)
+    : workerURL
+    ? new SharedWorker(workerURL, {type: 'module', name: workerName})
+    : new SharedWorker(new URL('./worker.ts', import.meta.url), {
+        type: 'module',
+        name: workerName,
+      });
   // A MessagePort has no close event. The tab holds this lock for as long as
   // it lives, and the worker learns of its death by being granted the lock.
   const lockName = `rep-tab:${crypto.randomUUID()}`;

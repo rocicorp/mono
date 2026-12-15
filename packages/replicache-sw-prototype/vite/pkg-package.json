@@ -1,0 +1,10 @@
+{
+  "name": "sw-pkg",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./out/replicache-sw-prototype/src/browser.js",
+    "./run-worker": "./out/replicache-sw-prototype/src/run-worker.js",
+    "./*": "./*"
+  }
+}

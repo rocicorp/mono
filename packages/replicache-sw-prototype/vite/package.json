@@ -1,0 +1,11 @@
+{
+  "name": "replicache-sw-prototype-vite",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.ts && INCLUDE=1 node test.ts"
+  },
+  "devDependencies": {
+    "vite": "^8.3.4"
+  }
+}
