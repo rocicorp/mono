@@ -3870,6 +3870,35 @@ test('local onClientStateNotFound default handler', async () => {
   );
 });
 
+test('a client garbage collected by another tab reloads on its next connect', async () => {
+  const onClientStateNotFound = vi.fn();
+  const z = zeroForTest({logLevel: 'debug', onClientStateNotFound});
+  await z.triggerConnected();
+
+  // Another tab's client GC collected this client while its tab was asleep.
+  const clientGroupID = await z.clientGroupID;
+  await withWrite(z.perdag, dagWrite =>
+    setDeletedClients(dagWrite, [{clientGroupID, clientID: z.clientID}]),
+  );
+  await z.triggerClose();
+
+  await z.waitForConnectionStatus(ConnectionStatus.Error);
+  expect(onClientStateNotFound).toHaveBeenCalledTimes(1);
+  expect(z.connection.state.current).toMatchObject({
+    name: ConnectionStatus.Error,
+    reason: `Client ${z.clientID} was garbage collected by another client`,
+  });
+  // The client recovers it, so it is not an error.
+  expect(levelsOfConnectFailureLogs(z, ErrorKind.ClientNotFound)).toEqual([
+    'warn',
+  ]);
+  expect(z.testLogSink.messages.filter(([level]) => level === 'error')).toEqual(
+    [],
+  );
+
+  await z.close();
+});
+
 test('close code 1009 (Message Too Big) disables client group and reloads', async () => {
   const storage: Record<string, string> = {};
   vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() =>

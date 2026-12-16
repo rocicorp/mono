@@ -11,6 +11,7 @@ import {
 } from '../../../replicache/src/with-transactions.ts';
 import {createSilentLogContext} from '../../../shared/src/logging-test-utils.ts';
 import type {DeleteClientsMessage} from '../../../zero-protocol/src/delete-clients.ts';
+import {ErrorKind} from '../../../zero-protocol/src/error-kind.ts';
 import {DeleteClientsManager} from './delete-clients-manager.ts';
 
 let send: Mock<(msg: DeleteClientsMessage) => void>;
@@ -79,16 +80,24 @@ test('sendDeletedClientsToServer asserts if trying to delete self', async () => 
   );
 });
 
-test('getDeletedClients asserts if trying to delete self', async () => {
+test('getDeletedClients throws ClientNotFound if self was deleted', async () => {
   await withWrite(dagStore, dagWrite =>
     setDeletedClients(dagWrite, [
       {clientGroupID, clientID: 'a'},
       {clientGroupID, clientID},
     ]),
   );
-  await expect(manager.getDeletedClients()).rejects.toThrow(
-    'cannot delete self in getDeletedClients',
+  await expect(manager.getDeletedClients()).rejects.toMatchObject({
+    name: 'ProtocolError',
+    kind: ErrorKind.ClientNotFound,
+  });
+});
+
+test('getDeletedClients ignores own clientID in another client group', async () => {
+  await withWrite(dagStore, dagWrite =>
+    setDeletedClients(dagWrite, [{clientGroupID: 'other-cg', clientID}]),
   );
+  expect(await manager.getDeletedClients()).toEqual([]);
 });
 
 test('getDeletedClients returns deleted clients for current client group', async () => {

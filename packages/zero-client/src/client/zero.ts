@@ -51,6 +51,7 @@ import {downstreamSchema} from '../../../zero-protocol/src/down.ts';
 import {ErrorKind} from '../../../zero-protocol/src/error-kind.ts';
 import {
   type ErrorMessage,
+  isProtocolError,
   ProtocolError,
 } from '../../../zero-protocol/src/error.ts';
 import type {MutationID} from '../../../zero-protocol/src/mutation-id.ts';
@@ -1879,7 +1880,23 @@ export class Zero<
       activeClientsManager,
       this.#options.maxHeaderLength,
       event => this.#addConnectEvent(lc, attempt, event),
-    );
+    ).catch(e => {
+      // Another tab's client GC collected this client while this tab was
+      // asleep (see DeleteClientsManager.getDeletedClients). Its state is
+      // gone, so recover the same way as when the server cannot find it.
+      if (
+        isProtocolError(e) &&
+        e.kind === ErrorKind.ClientNotFound &&
+        !signal.aborted &&
+        !this.closed
+      ) {
+        this.#onClientStateNotFound(
+          ErrorKind.ClientNotFound,
+          ON_CLIENT_STATE_NOT_FOUND_REASON_CLIENT,
+        );
+      }
+      throw e;
+    });
 
     // createSocket performs asynchronous preparation before constructing the
     // WebSocket. If the attempt was canceled during that work, the late socket
@@ -2998,6 +3015,9 @@ export async function createSocket(
   // for a `protocol`.
   const WS = mustGetBrowserGlobal('WebSocket');
   const queriesPatchP = rep.query(tx => queryManager.getQueriesPatch(tx));
+  // getDeletedClients can throw before queriesPatchP is awaited below. Keep
+  // a rejection of the queries read from going unhandled in that case.
+  queriesPatchP.catch(emptyFunction);
   onEvent?.('reading deleted clients');
   const deletedClientsArray = await deleteClientsManager.getDeletedClients();
   let deletedClients: DeleteClientsBody | undefined =

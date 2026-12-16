@@ -16,6 +16,9 @@ import type {
   DeleteClientsBody,
   DeleteClientsMessage,
 } from '../../../zero-protocol/src/delete-clients.ts';
+import {ErrorKind} from '../../../zero-protocol/src/error-kind.ts';
+import {ErrorOrigin} from '../../../zero-protocol/src/error-origin.ts';
+import {ProtocolError} from '../../../zero-protocol/src/error.ts';
 
 function filterAndAssert(
   deletedClients: DeletedClients,
@@ -123,17 +126,30 @@ export class DeleteClientsManager {
     return promiseVoid;
   }
 
+  /**
+   * Returns the deleted clients of this client group, to send as the client
+   * connects. Throws a `ClientNotFound` {@link ProtocolError} if this client
+   * is one of them: another tab's client GC collected it while this tab was
+   * asleep, so its persisted state is gone.
+   */
   async getDeletedClients(): Promise<DeletedClients> {
     const deletedClients = await withRead(this.#dagStore, read =>
       getDeletedClients(read),
     );
     const clientGroupID = await this.#clientGroupID;
-    filterAndAssert(
-      deletedClients,
-      clientGroupID,
-      this.#clientID,
-      'getDeletedClients',
+    const inGroup = deletedClients.filter(
+      d => d.clientGroupID === clientGroupID,
     );
-    return deletedClients.filter(d => d.clientGroupID === clientGroupID);
+    if (inGroup.some(d => d.clientID === this.#clientID)) {
+      // A ClientNotFound error must carry a server origin to be handled as
+      // one: the connection goes to error with this kind, and the connect
+      // failure is logged at warn, as when zero-cache reports it.
+      throw new ProtocolError({
+        kind: ErrorKind.ClientNotFound,
+        message: `Client ${this.#clientID} was garbage collected by another client`,
+        origin: ErrorOrigin.ZeroCache,
+      });
+    }
+    return inGroup;
   }
 }
