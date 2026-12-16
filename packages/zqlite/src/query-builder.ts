@@ -1,5 +1,6 @@
 import type {SQLQuery} from '@databases/sql';
 import {assert, unreachable} from '../../shared/src/asserts.ts';
+import {deepEqual} from '../../shared/src/json.ts';
 import {
   isLikeOperator,
   isNegatedOperator,
@@ -73,7 +74,9 @@ export function buildSelectQueries(
     trailing.push(filtersToSQL(filters));
   }
 
-  if (fetchFilters) {
+  // FilterStart can push down the same condition the source already has.
+  // Repeating it can make SQLite sort instead of streaming in index order.
+  if (fetchFilters && !deepEqual(filters, fetchFilters)) {
     trailing.push(filtersToSQL(fetchFilters));
   }
 
