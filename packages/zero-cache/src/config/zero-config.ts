@@ -1980,6 +1980,18 @@ export const zeroOptions = {
   },
 
   cloudEvent: {
+    sink: {
+      type: v.string().optional(),
+      desc: [
+        `URI of a CloudEvents sink. When set, ZeroEvents will be published to the sink`,
+        `as the {bold data} field of CloudEvents. The {bold source} field of the CloudEvents`,
+        `will be set to the {bold ZERO_TASK_ID}, along with any extension attributes specified`,
+        `by {bold ZERO_CLOUD_EVENT_EXTENSION_OVERRIDES}.`,
+        ``,
+        `Set either this or {bold ZERO_CLOUD_EVENT_SINK_ENV}, not both.`,
+      ],
+    },
+
     sinkEnv: {
       type: v.string().optional(),
       desc: [
@@ -1990,7 +2002,19 @@ export const zeroOptions = {
         ``,
         `This configuration is modeled to easily integrate with a knative K_SINK binding,`,
         `(i.e. https://github.com/knative/eventing/blob/main/docs/spec/sources.md#sinkbinding).`,
-        `However, any CloudEvents sink can be used.`,
+        `However, any CloudEvents sink can be used. To set the URI directly, use`,
+        `{bold ZERO_CLOUD_EVENT_SINK} instead.`,
+      ],
+    },
+
+    extensionOverrides: {
+      type: v.string().optional(),
+      desc: [
+        `A JSON stringified object with an {bold extensions} field containing attributes`,
+        `that should be added or overridden on outbound CloudEvents, in the format of a`,
+        `knative K_CE_OVERRIDES value.`,
+        ``,
+        `Set either this or {bold ZERO_CLOUD_EVENT_EXTENSION_OVERRIDES_ENV}, not both.`,
       ],
     },
 
@@ -2002,6 +2026,7 @@ export const zeroOptions = {
         ``,
         `This configuration is modeled to easily integrate with a knative K_CE_OVERRIDES binding,`,
         `(i.e. https://github.com/knative/eventing/blob/main/docs/spec/sources.md#sinkbinding).`,
+        `To set the object directly, use {bold ZERO_CLOUD_EVENT_EXTENSION_OVERRIDES} instead.`,
       ],
     },
   },

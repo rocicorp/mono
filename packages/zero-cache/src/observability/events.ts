@@ -1,6 +1,6 @@
 import {gzip} from 'node:zlib';
 import type {LogContext} from '@rocicorp/logger';
-import {CloudEvent, emitterFor, httpTransport} from 'cloudevents';
+import {CloudEvent, HTTP} from 'cloudevents';
 import {nanoid} from 'nanoid';
 import {stringify} from '../../../shared/src/bigint-json.ts';
 import {isJSONValue, type JSONObject} from '../../../shared/src/json.ts';
@@ -14,6 +14,18 @@ import type {NormalizedZeroConfig} from '../config/normalize.ts';
 
 const MAX_PUBLISH_ATTEMPTS = 6;
 const INITIAL_PUBLISH_BACKOFF_MS = 500;
+// Bounds each attempt, so that a sink that accepts the connection but never
+// answers can't block callers of publishCriticalEvent() indefinitely. With the
+// backoff, a publish takes at most about 6 * 5 + 15.5 = 45.5 seconds.
+const PUBLISH_ATTEMPT_TIMEOUT_MS = 5000;
+
+/**
+ * A response that the sink would give again if the event were resent
+ * (a 4xx other than 408 and 429), so the event is not retried.
+ */
+class NonRetryableResponseError extends Error {
+  readonly name = 'NonRetryableResponseError';
+}
 
 type PublisherFn = (lc: LogContext, event: ZeroEvent) => Promise<void>;
 
@@ -49,8 +61,10 @@ async function base64gzip(str: string): Promise<string> {
 export function initEventSink(
   lc: LogContext,
   {taskID, cloudEvent}: Pick<NormalizedZeroConfig, 'taskID' | 'cloudEvent'>,
+  attemptTimeoutMs = PUBLISH_ATTEMPT_TIMEOUT_MS, // Overridden in tests.
 ) {
-  if (!cloudEvent.sinkEnv) {
+  const sinkURI = cloudEvent.sink ?? envValue(cloudEvent.sinkEnv);
+  if (!sinkURI) {
     // The default implementation just outputs the events to logs.
     publishFn = (lc, event) => {
       lc.info?.(`ZeroEvent: ${event.type}`, event);
@@ -61,9 +75,13 @@ export function initEventSink(
 
   let overrides: PartialEvent = {};
 
-  if (cloudEvent.extensionOverridesEnv) {
-    const strVal = must(process.env[cloudEvent.extensionOverridesEnv]);
-    const {extensions} = v.parse(JSON.parse(strVal), extensionsObjectSchema);
+  const overridesJSON =
+    cloudEvent.extensionOverrides ?? envValue(cloudEvent.extensionOverridesEnv);
+  if (overridesJSON) {
+    const {extensions} = v.parse(
+      JSON.parse(overridesJSON),
+      extensionsObjectSchema,
+    );
     overrides = extensions;
   }
 
@@ -88,8 +106,6 @@ export function initEventSink(
     });
   }
 
-  const sinkURI = must(process.env[cloudEvent.sinkEnv]);
-  const emit = emitterFor(httpTransport(sinkURI));
   lc.debug?.(`Publishing ZeroEvents to ${sinkURI}`);
 
   publishFn = async (lc, event) => {
@@ -108,16 +124,73 @@ export function initEventSink(
         await sleep(INITIAL_PUBLISH_BACKOFF_MS * 2 ** (i - 1));
       }
       try {
-        await emit(cloudEvent);
+        await send(sinkURI, cloudEvent, attemptTimeoutMs);
         // Avoid logging the (possibly large and) unreadable data field.
         const {data: _, ...event} = cloudEvent;
         lc.info?.(`Published CloudEvent: ${cloudEvent.type}`, {event});
         return;
       } catch (e) {
+        if (e instanceof NonRetryableResponseError) {
+          lc.error?.(`Sink rejected ${cloudEvent.type}. Not retrying.`, e);
+          return;
+        }
         lc.warn?.(`Error publishing ${cloudEvent.type} (attempt ${i + 1})`, e);
       }
     }
+    lc.warn?.(
+      `Dropped ${cloudEvent.type} after ${MAX_PUBLISH_ATTEMPTS} attempts`,
+    );
   };
+}
+
+/**
+ * The value of the named environment variable, which must be set if a name is
+ * given. Without a name, there is nothing to read.
+ */
+function envValue(name: string | undefined): string | undefined {
+  return name === undefined
+    ? undefined
+    : must(process.env[name], `${name} is not set`);
+}
+
+/**
+ * Sends the event in binary mode. Only a 2xx response counts as delivered:
+ * a 5xx, 408 or 429 response, a timeout or a connection error throws an
+ * Error to be retried, and any other response throws a
+ * {@link NonRetryableResponseError}. (The `cloudevents` package's
+ * `httpTransport` resolves on any response and has no timeout.)
+ */
+async function send(
+  sinkURI: string,
+  event: CloudEvent<string>,
+  timeoutMs: number,
+): Promise<void> {
+  const message = HTTP.binary(event);
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(message.headers)) {
+    if (value !== undefined) {
+      headers[name] = Array.isArray(value) ? value.join(', ') : String(value);
+    }
+  }
+  const signal = AbortSignal.timeout(timeoutMs);
+  const res = await fetch(sinkURI, {
+    method: 'POST',
+    headers,
+    body: String(message.body),
+    signal,
+  });
+  // Read the body, within the same timeout, to release the connection.
+  const text = await res.text();
+  if (res.ok) {
+    return;
+  }
+  const error = `${res.status} ${res.statusText}${
+    text ? `: ${text.slice(0, 200)}` : ''
+  }`;
+  if (res.status >= 500 || res.status === 408 || res.status === 429) {
+    throw new Error(error);
+  }
+  throw new NonRetryableResponseError(error);
 }
 
 export function initEventSinkForTesting(sink: ZeroEvent[], now = new Date()) {

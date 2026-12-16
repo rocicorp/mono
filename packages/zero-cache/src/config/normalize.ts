@@ -100,6 +100,16 @@ export function assertNormalized(
     '--change-streamer-tls-ca is set, but --change-streamer-uri is not an ' +
       'https:// or wss:// URI, so the connection would not use TLS',
   );
+  const {cloudEvent} = config;
+  assert(
+    !(cloudEvent.sink && cloudEvent.sinkEnv),
+    '--cloud-event-sink and --cloud-event-sink-env must not both be set',
+  );
+  assert(
+    !(cloudEvent.extensionOverrides && cloudEvent.extensionOverridesEnv),
+    '--cloud-event-extension-overrides and ' +
+      '--cloud-event-extension-overrides-env must not both be set',
+  );
   for (const [flag, value] of [
     ['retention-ms', sqliteChangeLogRetentionMs],
     ['read-batch-rows', sqliteChangeLogReadBatchRows],
