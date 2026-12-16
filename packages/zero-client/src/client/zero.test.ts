@@ -5264,12 +5264,22 @@ test('calling mutate on the non batch version should throw inside a batch', asyn
 });
 
 describe('WebSocket event error handling', () => {
+  function throwWhenLogging(sink: TestLogSink, message: string) {
+    const log = sink.log.bind(sink);
+    vi.spyOn(sink, 'log').mockImplementation((level, context, ...args) => {
+      if (args[0] === message) {
+        throw new TypeError(`Failed to log ${message}`);
+      }
+      log(level, context, ...args);
+    });
+  }
+
   test('onOpen catches unexpected errors and transitions to error state', async () => {
     const z = zeroForTest({logLevel: 'debug'});
     await z.waitForConnectionStatus(ConnectionStatus.Connecting);
     const socket = (await z.socket) as unknown as MockSocket;
 
-    (socket as {url: string}).url = 'not a valid url';
+    throwWhenLogging(z.testLogSink, 'Got socket open event');
     socket.dispatchEvent(new Event('open'));
 
     await z.waitForConnectionStatus(ConnectionStatus.Error);
@@ -5281,7 +5291,7 @@ describe('WebSocket event error handling', () => {
     const {reason} = z.connectionState;
     expect(reason).toBeInstanceOf(ClientError);
     expect(reason.kind).toBe(ClientErrorKind.Internal);
-    expect(reason.message).toContain('URL');
+    expect(reason.message).toContain('Failed to log');
     expect(
       z.testLogSink.messages.some(
         ([level, _context, args]) =>
@@ -5320,7 +5330,7 @@ describe('WebSocket event error handling', () => {
     await z.waitForConnectionStatus(ConnectionStatus.Connecting);
     const socket = (await z.socket) as unknown as MockSocket;
 
-    (socket as {url: string}).url = 'still not a valid url';
+    throwWhenLogging(z.testLogSink, 'Got socket close event');
     socket.dispatchEvent(
       new CloseEvent('close', {code: 1006, reason: 'test', wasClean: false}),
     );
@@ -5334,7 +5344,7 @@ describe('WebSocket event error handling', () => {
     const {reason} = z.connectionState;
     expect(reason).toBeInstanceOf(ClientError);
     expect(reason.kind).toBe(ClientErrorKind.Internal);
-    expect(reason.message).toContain('URL');
+    expect(reason.message).toContain('Failed to log');
     expect(
       z.testLogSink.messages.some(
         ([level, _context, args]) =>
