@@ -72,9 +72,17 @@ export function listTables(
     )
     .all() as ColumnInfo[];
 
-  const minRowVersions = useTableMetadata
-    ? new TableMetadataTracker(db).getMinRowVersions()
-    : new Map();
+  // The table metadata table does not exist yet at the start of an initial
+  // sync, when the first replication status event is published.
+  const minRowVersions =
+    useTableMetadata &&
+    db
+      .prepare(
+        `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_zero.tableMetadata'`,
+      )
+      .get()
+      ? new TableMetadataTracker(db).getMinRowVersions()
+      : new Map<string, string>();
   const tables: LiteTableSpecWithReplicationStatus[] = [];
   let table: MutableLiteTableSpecWithReplicationStatus | undefined;
 
