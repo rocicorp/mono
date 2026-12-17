@@ -337,10 +337,11 @@ export class Transitions<T extends object> {
  * The second level of interning: nodes keyed by *content* rather than by the
  * path that built them.
  *
- * The transition tree cannot see that `q.where(a).where(b)` and
- * `q.where(b).where(a)` are the same query. `normalizeAST` sorts conditions
- * and `related` entries, so the two build byte-identical ASTs, but they are
- * different paths and so different nodes. This index closes that gap, keyed by
+ * The transition tree cannot see that `q.where(a).limit(5)` and
+ * `q.limit(5).where(a)`, or `q.related('a').related('b')` and
+ * `q.related('b').related('a')`, are the same query. They build byte-identical
+ * ASTs (`normalizeAST` sorts `related` entries), but they are different paths
+ * and so different nodes. This index closes that gap, keyed by
  * the query's hash.
  *
  * It is consulted when a query is *hashed*, not when it is built. Hashing on

@@ -7,7 +7,6 @@
  */
 
 import {compareUTF8} from 'compare-utf8';
-import {assert} from '../../shared/src/asserts.ts';
 import {isPlainObject} from '../../shared/src/deep-merge.ts';
 import {toSorted} from '../../shared/src/iterables.ts';
 import {getOrInsertComputed} from '../../shared/src/map.ts';
@@ -946,9 +945,9 @@ declare const normalizedTag: unique symbol;
 
 /**
  * An {@link AST} in its normalized form: `related` is sorted, `where` is
- * flattened and sorted, and every field is present, in a fixed order. Two ASTs
- * that describe the same query have the same JSON encoding, and thus the same
- * hash, once normalized.
+ * flattened, and every field is present, in a fixed order. Two ASTs that
+ * describe the same query, with their conditions listed in the same order,
+ * have the same JSON encoding, and thus the same hash, once normalized.
  *
  * The tag only exists in the type, so the only way to get one is from
  * {@link normalizeAST}, {@link normalizedAST} or {@link tableAST}. Spreading
@@ -1238,9 +1237,11 @@ export function normalizeCondition<F extends FieldRef = string>(
     return normalized;
   }
 
-  // Flatten the conditions of nested conjunctions of the same type and sort
-  // them. The nested conditions are normalized (and thus flattened and sorted)
-  // first.
+  // Flatten the conditions of nested conjunctions of the same type. The
+  // nested conditions are normalized (and thus flattened) first. They are not
+  // sorted: zqlite and the IVM filters test them in this order and stop at the
+  // first that decides the result, so the order the query lists them in is
+  // the order they run in.
   const conditions: Condition<F>[] = [];
   for (const c of cond.conditions) {
     const n = normalizeCondition(c);
@@ -1257,16 +1258,14 @@ export function normalizeCondition<F extends FieldRef = string>(
   if (conditions.length === 1) {
     return conditions[0];
   }
-  conditions.sort(cmpCondition);
   const normalized: Condition<F> = {type: cond.type, conditions};
   normalizedConditions.add(normalized);
   return normalized;
 }
 
 /**
- * Maps the table and column names of `ast`. The result is not a
- * {@link NormalizedAST} even if `ast` was normalized: the names it sorts by
- * are the ones that changed.
+ * Maps the table and column names of `ast`. The result is a plain {@link AST},
+ * even if `ast` was normalized: normalize it again before hashing it.
  */
 export function mapAST<F extends FieldRef = string>(
   ast: AST<F>,
@@ -1291,155 +1290,9 @@ export function mapCondition<F extends FieldRef = string>(
   });
 }
 
-function cmpCondition(a: Condition<FieldRef>, b: Condition<FieldRef>): number {
-  if (a.type === 'simple') {
-    if (b.type !== 'simple') {
-      return -1; // Order SimpleConditions first
-    }
-
-    return (
-      compareValuePosition(a.left, b.left) ||
-      compareUTF8MaybeNull(a.op, b.op) ||
-      compareValuePosition(a.right, b.right)
-    );
-  }
-
-  if (b.type === 'simple') {
-    return 1; // Order SimpleConditions first
-  }
-
-  if (a.type === 'correlatedSubquery') {
-    if (b.type !== 'correlatedSubquery') {
-      return -1; // Order subquery before conjuctions/disjuctions
-    }
-    return (
-      cmpRelated(a.related, b.related) ||
-      compareUTF8MaybeNull(a.op, b.op) ||
-      cmpOptionalBool(a.flip, b.flip) ||
-      cmpOptionalBool(a.scalar, b.scalar)
-    );
-  }
-  if (b.type === 'correlatedSubquery') {
-    return -1; // Order correlatedSubquery before conjuctions/disjuctions
-  }
-
-  const val = compareUTF8MaybeNull(a.type, b.type);
-  if (val !== 0) {
-    return val;
-  }
-  for (
-    let l = 0, r = 0;
-    l < a.conditions.length && r < b.conditions.length;
-    l++, r++
-  ) {
-    const val = cmpCondition(a.conditions[l], b.conditions[r]);
-    if (val !== 0) {
-      return val;
-    }
-  }
-  // prefixes first
-  return a.conditions.length - b.conditions.length;
-}
-
-function compareValuePosition(a: ValuePosition, b: ValuePosition): number {
-  if (a.type !== b.type) {
-    return compareUTF8(a.type, b.type);
-  }
-  switch (a.type) {
-    case 'literal':
-      assert(b.type === 'literal', 'Expected literal type for comparison');
-      return cmpLiteralValue(a.value, b.value);
-    case 'column':
-      assert(b.type === 'column', 'Expected column type for comparison');
-      return compareUTF8(a.name, b.name);
-    case 'json':
-      assert(b.type === 'json', 'Expected json type for comparison');
-      return (
-        compareValuePosition(a.value, b.value) ||
-        // A path is strings and numbers, which cmpLiteralValue() orders by
-        // type, so `['0']` (an object key) and `[0]` (an array index) differ.
-        cmpLiteralValue(a.path, b.path)
-      );
-    case 'static':
-      assert(b.type === 'static', 'Expected static type for comparison');
-      // A field is a string or a path of strings, which cmpLiteralValue()
-      // tells apart.
-      return (
-        compareUTF8(a.anchor, b.anchor) || cmpLiteralValue(a.field, b.field)
-      );
-  }
-}
-
-// null < boolean < number < string < array. Ordering values of different
-// types by their string form would make distinct values compare equal (['a',
-// 'b'] and 'a,b', or 1 and '1'), which would leave their order up to the
-// order they were written in, and with it the hash of the query.
-const LITERAL_VALUE_TYPES = ['object', 'boolean', 'number', 'string'];
-
-function literalValueType(value: LiteralValue): number {
-  return Array.isArray(value)
-    ? LITERAL_VALUE_TYPES.length
-    : LITERAL_VALUE_TYPES.indexOf(typeof value);
-}
-
-function cmpLiteralValue(a: LiteralValue, b: LiteralValue): number {
-  const type = literalValueType(a) - literalValueType(b);
-  if (type !== 0) {
-    return type;
-  }
-
-  if (Array.isArray(a)) {
-    assert(Array.isArray(b), 'Expected array for comparison');
-    for (let i = 0; i < a.length && i < b.length; i++) {
-      const val = cmpLiteralValue(a[i], b[i]);
-      if (val !== 0) {
-        return val;
-      }
-    }
-    // prefixes first
-    return a.length - b.length;
-  }
-
-  switch (typeof a) {
-    case 'string':
-      assert(typeof b === 'string', 'Expected string for comparison');
-      return compareUTF8(a, b);
-    case 'number':
-      assert(typeof b === 'number', 'Expected number for comparison');
-      return a < b ? -1 : a > b ? 1 : 0;
-    case 'boolean':
-      assert(typeof b === 'boolean', 'Expected boolean for comparison');
-      return Number(a) - Number(b);
-    default:
-      return 0; // null
-  }
-}
-
 function cmpRelated(
   a: CorrelatedSubquery<FieldRef>,
   b: CorrelatedSubquery<FieldRef>,
 ): number {
   return compareUTF8(must(a.subquery.alias), must(b.subquery.alias));
-}
-
-function compareUTF8MaybeNull(a: string | null, b: string | null): number {
-  if (a !== null && b !== null) {
-    return compareUTF8(a, b);
-  }
-  if (b !== null) {
-    return -1;
-  }
-  if (a !== null) {
-    return 1;
-  }
-  return 0;
-}
-
-function cmpOptionalBool(
-  a: boolean | undefined,
-  b: boolean | undefined,
-): number {
-  // undefined < false < true
-  const toNum = (v: boolean | undefined) => (v === undefined ? 0 : v ? 2 : 1);
-  return toNum(a) - toNum(b);
 }

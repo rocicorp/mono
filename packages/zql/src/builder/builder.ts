@@ -902,7 +902,12 @@ function applyAnd(
   delegate: BuilderDelegate,
   name: string,
 ): FilterInput {
-  for (const subCondition of condition.conditions) {
+  // The conditions without subqueries go first, so that a pushed row they
+  // reject never costs a subquery's fetch. Within each group, the conditions
+  // keep the order the query lists them in.
+  const [subqueryConditions, otherConditions] =
+    groupSubqueryConditions(condition);
+  for (const subCondition of [...otherConditions, ...subqueryConditions]) {
     input = applyFilter(input, subCondition, delegate, name);
   }
   return input;
@@ -953,7 +958,7 @@ function applyOr(
   return ret;
 }
 
-export function groupSubqueryConditions(condition: Disjunction) {
+export function groupSubqueryConditions(condition: Conjunction | Disjunction) {
   const partitioned: [
     subqueryConditions: Condition[],
     otherConditions: NoSubqueryCondition[],
