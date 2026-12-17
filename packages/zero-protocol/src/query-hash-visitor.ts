@@ -61,7 +61,7 @@ import type {
   AST,
   Condition,
   CorrelatedSubquery,
-  Ordering,
+  FieldRef,
   System,
   ValuePosition,
 } from './ast.ts';
@@ -274,14 +274,26 @@ function mixSystem(system: System): void {
   }
 }
 
-function visitCompoundKey(k: readonly string[]): void {
-  mix(k.length);
-  for (let i = 0; i < k.length; i++) {
-    mixString(k[i]);
+/**
+ * A plain column hashes as its name, as it did when only columns could be
+ * named. A JSON path leads with TAG_JSON, which no string does.
+ */
+function visitFieldRef(f: FieldRef): void {
+  if (typeof f === 'string') {
+    mixString(f);
+  } else {
+    visitValuePosition(f);
   }
 }
 
-function visitOrdering(o: Ordering | undefined): void {
+function visitCompoundKey(k: readonly FieldRef[]): void {
+  mix(k.length);
+  for (let i = 0; i < k.length; i++) {
+    visitFieldRef(k[i]);
+  }
+}
+
+function visitOrdering(o: AST<FieldRef>['orderBy']): void {
   if (o === undefined) {
     mix(TAG_UNDEF);
     return;
@@ -289,7 +301,7 @@ function visitOrdering(o: Ordering | undefined): void {
   mix(o.length);
   for (let i = 0; i < o.length; i++) {
     const [field, dir] = o[i];
-    mixString(field);
+    visitFieldRef(field);
     mix(dir === 'asc' ? TAG_TRUE : TAG_FALSE);
   }
 }
@@ -327,7 +339,7 @@ function visitValuePosition(v: ValuePosition): void {
   }
 }
 
-function visitCondition(c: Condition): void {
+function visitCondition(c: Condition<FieldRef>): void {
   switch (c.type) {
     case 'simple':
       mix(TAG_SIMPLE);
@@ -355,7 +367,7 @@ function visitCondition(c: Condition): void {
   }
 }
 
-function visitCorrelatedSubquery(csq: CorrelatedSubquery): void {
+function visitCorrelatedSubquery(csq: CorrelatedSubquery<FieldRef>): void {
   visitCompoundKey(csq.correlation.parentField);
   visitCompoundKey(csq.correlation.childField);
   mix(csq.hidden === undefined ? TAG_UNDEF : csq.hidden ? TAG_TRUE : TAG_FALSE);
@@ -373,7 +385,7 @@ function visitCorrelatedSubquery(csq: CorrelatedSubquery): void {
  * followed by a word no aggregate could begin with (TAG_END on an AST, TAG_OBJ
  * on a correlated subquery), and a present one leads with its own tag.
  */
-function visitAggregate(aggregate: Aggregate | undefined): void {
+function visitAggregate(aggregate: Aggregate<FieldRef> | undefined): void {
   if (aggregate === undefined) {
     return;
   }
@@ -392,12 +404,12 @@ function visitAggregate(aggregate: Aggregate | undefined): void {
     mix(TAG_DISTINCT);
     mix(aggregate.distinct.length);
     for (const col of aggregate.distinct) {
-      mixString(col);
+      visitFieldRef(col);
     }
   }
 }
 
-function visitAST(ast: AST): void {
+function visitAST(ast: AST<FieldRef>): void {
   mix(TAG_OBJ);
   visitOptionalString(ast.schema);
   mixString(ast.table);
@@ -448,13 +460,13 @@ function visitAST(ast: AST): void {
     mix(TAG_GROUP_BY);
     mix(ast.groupBy.length);
     for (const col of ast.groupBy) {
-      mixString(col);
+      visitFieldRef(col);
     }
   }
   mix(TAG_END);
 }
 
-export function hashAST(ast: AST): string {
+export function hashAST(ast: AST<FieldRef>): string {
   // Save and restore the lanes: `visitValue` reads properties of arbitrary
   // runtime objects, and a getter is free to ask for another hash mid-walk.
   // Without this, the inner call's reset() would corrupt the outer digest.

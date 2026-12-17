@@ -315,14 +315,6 @@ const disjunctionSchema: v.Type<Disjunction> = v.readonlyObject({
 
 export type CompoundKey = readonly [string, ...string[]];
 
-function mustCompoundKey(field: readonly string[]): CompoundKey {
-  assert(
-    Array.isArray(field) && field.length >= 1,
-    'Expected non-empty array for compound key',
-  );
-  return field as unknown as CompoundKey;
-}
-
 export const compoundKeySchema: v.Type<CompoundKey> = v.readonly(
   // oxlint-disable-next-line e18e/prefer-spread-syntax
   v.tuple([v.string()]).concat(v.array(v.string())),
@@ -491,13 +483,25 @@ export type Bound = {
 export type OrderPart = readonly [field: string, direction: 'asc' | 'desc'];
 export type Ordering = readonly OrderPart[];
 
+/**
+ * Names a value of a row where the AST names a column by string (`orderBy`,
+ * correlation keys, `groupBy`, a count's `distinct`): the column itself, or a
+ * {@link JsonPathReference} into it.
+ *
+ * The types that hold one take it as a parameter. The default, `string`, is
+ * an AST that names plain columns only: what the wire schema accepts, the
+ * query builder makes and the engines run today. `AST<FieldRef>` may also name
+ * JSON paths; normalization, hashing and name mapping handle those already.
+ */
+export type FieldRef = string | JsonPathReference;
+
 export type SimpleOperator = EqualityOps | OrderOps | LikeOps | InOps;
 export type EqualityOps = '=' | '!=' | 'IS' | 'IS NOT';
 export type OrderOps = '<' | '>' | '<=' | '>=';
 export type LikeOps = 'LIKE' | 'NOT LIKE' | 'ILIKE' | 'NOT ILIKE';
 export type InOps = 'IN' | 'NOT IN';
 
-export type AST = {
+export type AST<F extends FieldRef = string> = {
   readonly schema?: string | undefined;
   readonly table: string;
 
@@ -517,12 +521,14 @@ export type AST = {
   // where conditions or choose the _first_ `related` entry.
   // Choosing the first `related` entry is almost always the best choice if
   // one exists.
-  readonly where?: Condition | undefined;
+  readonly where?: Condition<F> | undefined;
 
-  readonly related?: readonly CorrelatedSubquery[] | undefined;
+  readonly related?: readonly CorrelatedSubquery<F>[] | undefined;
   readonly start?: Bound | undefined;
   readonly limit?: number | undefined;
-  readonly orderBy?: Ordering | undefined;
+  readonly orderBy?:
+    | readonly (readonly [field: F, direction: 'asc' | 'desc'])[]
+    | undefined;
 
   /**
    * Reduces the query to a single aggregate over its rows: the result is that
@@ -530,7 +536,7 @@ export type AST = {
    * after `where`, `start` and `limit`, so `orderBy` matters only when a bound
    * is present; `related` does not apply. See zql's `ivm/aggregate.ts`.
    */
-  readonly aggregate?: Aggregate | undefined;
+  readonly aggregate?: Aggregate<F> | undefined;
 
   /**
    * Groups the rows that pass `where` by these columns: one row per
@@ -540,21 +546,21 @@ export type AST = {
    * any other. `orderBy` orders the groups and may only name these columns;
    * `start`, `limit` and `related` do not apply. See zql's `ivm/group-by.ts`.
    */
-  readonly groupBy?: readonly string[] | undefined;
+  readonly groupBy?: readonly F[] | undefined;
 };
 
-export type Correlation = {
-  readonly parentField: CompoundKey;
-  readonly childField: CompoundKey;
+export type Correlation<F extends FieldRef = string> = {
+  readonly parentField: readonly [F, ...F[]];
+  readonly childField: readonly [F, ...F[]];
 };
 
-export type CorrelatedSubquery = {
+export type CorrelatedSubquery<F extends FieldRef = string> = {
   /**
    * Only equality correlation are supported for now.
    * E.g., direct foreign key relationships.
    */
-  readonly correlation: Correlation;
-  readonly subquery: AST;
+  readonly correlation: Correlation<F>;
+  readonly subquery: AST<F>;
   readonly system?: System | undefined;
   // If a hop in the subquery chain should be hidden from the output view.
   // A common example is junction edges. The query API provides the illusion
@@ -570,12 +576,12 @@ export type CorrelatedSubquery = {
    * not on `subquery`, whose own `aggregate` stays unset. See zql's
    * `ivm/aggregate.ts`.
    */
-  readonly aggregate?: Aggregate | undefined;
+  readonly aggregate?: Aggregate<F> | undefined;
 };
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max';
 
-export type Aggregate = {
+export type Aggregate<F extends FieldRef = string> = {
   readonly fn: AggregateFunction;
   // The column to aggregate. Required for `sum`/`avg`/`min`/`max`; absent for
   // `count` (which is `count(*)`). Subject to client→server name mapping. For a
@@ -588,7 +594,7 @@ export type Aggregate = {
   // rows, the rows a `groupBy` of them would give, rather than the rows. A
   // `NULL` is a value like any other, unlike in SQL's `COUNT(DISTINCT x)`.
   // Subject to name mapping.
-  readonly distinct?: readonly string[] | undefined;
+  readonly distinct?: readonly F[] | undefined;
 };
 
 /**
@@ -716,11 +722,11 @@ export type LiteralValue =
  * ivm1 supports Conjunctions and Disjunctions.
  * We'll support them in the future.
  */
-export type Condition =
+export type Condition<F extends FieldRef = string> =
   | SimpleCondition
-  | Conjunction
-  | Disjunction
-  | CorrelatedSubqueryCondition;
+  | Conjunction<F>
+  | Disjunction<F>
+  | CorrelatedSubqueryCondition<F>;
 
 export type SimpleCondition = {
   readonly type: 'simple';
@@ -734,19 +740,19 @@ export type SimpleCondition = {
   readonly right: Exclude<ValuePosition, ColumnReference | JsonPathReference>;
 };
 
-export type Conjunction = {
+export type Conjunction<F extends FieldRef = string> = {
   type: 'and';
-  conditions: readonly Condition[];
+  conditions: readonly Condition<F>[];
 };
 
-export type Disjunction = {
+export type Disjunction<F extends FieldRef = string> = {
   type: 'or';
-  conditions: readonly Condition[];
+  conditions: readonly Condition<F>[];
 };
 
-export type CorrelatedSubqueryCondition = {
+export type CorrelatedSubqueryCondition<F extends FieldRef = string> = {
   type: 'correlatedSubquery';
-  related: CorrelatedSubquery;
+  related: CorrelatedSubquery<F>;
   op: CorrelatedSubqueryConditionOperator;
   flip?: boolean | undefined;
   scalar?: boolean | undefined;
@@ -763,14 +769,49 @@ interface ASTTransform {
   jsonColumnName(origTable: string, origColumn: string): string;
 }
 
-function transformAST(ast: AST, transform: ASTTransform): Required<AST> {
+/**
+ * Maps the column a {@link FieldRef} names. A JSON path's column is validated
+ * to be a json column; the path is data and passes through.
+ */
+function transformFieldRef<F extends FieldRef>(
+  f: F,
+  table: string,
+  {columnName, jsonColumnName}: ASTTransform,
+): F {
+  // A string maps to a string and a path to a path, so `F` is kept.
+  const ref: FieldRef = f;
+  return (
+    typeof ref === 'string'
+      ? columnName(table, ref)
+      : {
+          ...ref,
+          value: {...ref.value, name: jsonColumnName(table, ref.value.name)},
+        }
+  ) as F;
+}
+
+function transformKey<F extends FieldRef>(
+  k: readonly [F, ...F[]],
+  table: string,
+  transform: ASTTransform,
+): readonly [F, ...F[]] {
+  const [first, ...rest] = k;
+  return [
+    transformFieldRef(first, table, transform),
+    ...rest.map(f => transformFieldRef(f, table, transform)),
+  ];
+}
+
+function transformAST<F extends FieldRef = string>(
+  ast: AST<F>,
+  transform: ASTTransform,
+): Required<AST<F>> {
   // Name mapping functions (e.g. to server names)
   const {tableName, columnName} = transform;
   const colName = (c: string) => columnName(ast.table, c);
-  const key = (table: string, k: CompoundKey) => {
-    const serverKey = k.map(col => columnName(table, col));
-    return mustCompoundKey(serverKey);
-  };
+  const fieldRef = (f: F) => transformFieldRef(f, ast.table, transform);
+  const key = (table: string, k: readonly [F, ...F[]]) =>
+    transformKey(k, table, transform);
 
   const transformed = {
     schema: ast.schema,
@@ -792,7 +833,7 @@ function transformAST(ast: AST, transform: ASTTransform): Required<AST> {
           aggregate: r.aggregate
             ? transformAggregate(r.aggregate, aggregateFieldTable(r), transform)
             : undefined,
-        }) satisfies Required<CorrelatedSubquery>,
+        }) satisfies Required<CorrelatedSubquery<F>>,
     ),
     start: ast.start
       ? {
@@ -806,11 +847,11 @@ function transformAST(ast: AST, transform: ASTTransform): Required<AST> {
         }
       : undefined,
     limit: ast.limit,
-    orderBy: ast.orderBy?.map(([col, dir]) => [colName(col), dir] as const),
+    orderBy: ast.orderBy?.map(([col, dir]) => [fieldRef(col), dir] as const),
     aggregate: ast.aggregate
       ? transformAggregate(ast.aggregate, ast.table, transform)
       : undefined,
-    groupBy: ast.groupBy?.map(colName),
+    groupBy: ast.groupBy?.map(fieldRef),
   };
 
   return transformed;
@@ -820,14 +861,18 @@ function transformAST(ast: AST, transform: ASTTransform): Required<AST> {
  * Maps an aggregate's `field` (validated to be a json column when the
  * aggregate has a JSON path); the path is data and passes through.
  */
-function transformAggregate(
-  agg: Aggregate,
+function transformAggregate<F extends FieldRef = string>(
+  agg: Aggregate<F>,
   table: string,
-  {columnName, jsonColumnName}: ASTTransform,
-): Aggregate {
+  transform: ASTTransform,
+): Aggregate<F> {
+  const {columnName, jsonColumnName} = transform;
   const {fn, field, path, distinct} = agg;
   if (distinct !== undefined) {
-    return {fn, distinct: distinct.map(col => columnName(table, col))};
+    return {
+      fn,
+      distinct: distinct.map(col => transformFieldRef(col, table, transform)),
+    };
   }
   if (field === undefined) {
     return {fn, field: undefined};
@@ -844,16 +889,16 @@ function transformAggregate(
  * rejects any other `related` under an aggregate, so one being present means
  * a junction.
  */
-function aggregateFieldTable(r: CorrelatedSubquery): string {
+function aggregateFieldTable(r: CorrelatedSubquery<FieldRef>): string {
   const dest = r.subquery.related?.[0];
   return dest ? dest.subquery.table : r.subquery.table;
 }
 
-function transformWhere(
-  where: Condition,
+function transformWhere<F extends FieldRef = string>(
+  where: Condition<F>,
   table: string,
   transform: ASTTransform,
-): Condition {
+): Condition<F> {
   // Name mapping functions (e.g. to server names)
   const {columnName, jsonColumnName} = transform;
   const condValue = (c: ConditionValue): ConditionValue => {
@@ -871,10 +916,8 @@ function transformWhere(
         return c;
     }
   };
-  const key = (table: string, k: CompoundKey) => {
-    const serverKey = k.map(col => columnName(table, col));
-    return mustCompoundKey(serverKey);
-  };
+  const key = (table: string, k: readonly [F, ...F[]]) =>
+    transformKey(k, table, transform);
 
   if (where.type === 'simple') {
     return {...where, left: condValue(where.left)};
@@ -912,19 +955,32 @@ declare const normalizedTag: unique symbol;
  * one keeps the tag, which is what lets a query builder derive a normalized
  * AST from another one by replacing a field it knows to be safe.
  */
-export type NormalizedAST = Required<AST> & {readonly [normalizedTag]: true};
+export type NormalizedAST<F extends FieldRef = string> = Required<AST<F>> & {
+  readonly [normalizedTag]: true;
+};
 
-function asNormalized(ast: Required<AST>): NormalizedAST {
-  return ast as NormalizedAST;
+function asNormalized<F extends FieldRef = string>(
+  ast: Required<AST<F>>,
+): NormalizedAST<F> {
+  return ast as NormalizedAST<F>;
 }
 
-const normalizeCache = new WeakMap<AST, NormalizedAST>();
+const normalizeCache = new WeakMap<AST<FieldRef>, NormalizedAST<FieldRef>>();
 
-export function normalizeAST(ast: AST): NormalizedAST {
-  return getOrInsertComputed(normalizeCache, ast, normalizeASTUncached);
+export function normalizeAST<F extends FieldRef = string>(
+  ast: AST<F>,
+): NormalizedAST<F> {
+  // The cache is keyed by the AST, so what comes back has its `F`.
+  return getOrInsertComputed(
+    normalizeCache,
+    ast,
+    normalizeASTUncached,
+  ) as NormalizedAST<F>;
 }
 
-function normalizeASTUncached(ast: AST): NormalizedAST {
+function normalizeASTUncached<F extends FieldRef = string>(
+  ast: AST<F>,
+): NormalizedAST<F> {
   // normalizedAST() normalizes a single level, so normalize the subqueries
   // first.
   const {where, related} = ast;
@@ -941,7 +997,9 @@ function normalizeASTUncached(ast: AST): NormalizedAST {
  * Normalizes the ASTs of the correlated subqueries of `cond`. The condition
  * itself is normalized by {@link normalizeCondition}.
  */
-function normalizeSubqueries(cond: Condition): Condition {
+function normalizeSubqueries<F extends FieldRef = string>(
+  cond: Condition<F>,
+): Condition<F> {
   switch (cond.type) {
     case 'simple':
       return cond;
@@ -973,7 +1031,9 @@ function normalizeSubqueries(cond: Condition): Condition {
  * those (see {@link tableAST}, {@link insertRelated} and
  * {@link normalizeCondition}).
  */
-export function normalizedAST(ast: AST): NormalizedAST {
+export function normalizedAST<F extends FieldRef = string>(
+  ast: AST<F>,
+): NormalizedAST<F> {
   const {
     schema,
     table,
@@ -998,10 +1058,45 @@ export function normalizedAST(ast: AST): NormalizedAST {
     related: related === undefined ? undefined : normalizeRelated(related),
     start,
     limit,
-    orderBy,
-    aggregate,
-    groupBy,
+    orderBy:
+      orderBy === undefined || orderBy.every(([f]) => typeof f === 'string')
+        ? orderBy
+        : orderBy.map(([f, dir]) => [normalizeFieldRef(f), dir] as const),
+    aggregate: normalizeAggregate(aggregate),
+    groupBy: groupBy === undefined ? undefined : normalizeFieldRefs(groupBy),
   });
+}
+
+/**
+ * Gives a JSON path the fixed field order {@link normalizeValuePosition}
+ * gives one in a condition. A plain column is already normal.
+ */
+function normalizeFieldRef<F extends FieldRef>(f: F): F {
+  return typeof f === 'string' ? f : (normalizeValuePosition(f) as F);
+}
+
+/**
+ * Normalizes the JSON paths a count's `distinct` names. The aggregate is
+ * otherwise passed through, and is returned itself when it names none.
+ */
+function normalizeAggregate<F extends FieldRef>(
+  aggregate: Aggregate<F> | undefined,
+): Aggregate<F> | undefined {
+  const distinct = aggregate?.distinct;
+  if (aggregate === undefined || distinct === undefined) {
+    return aggregate;
+  }
+  const normalized = normalizeFieldRefs(distinct);
+  return normalized === distinct
+    ? aggregate
+    : {...aggregate, distinct: normalized};
+}
+
+/** Returns `fields` itself when they are all plain columns, the usual case. */
+function normalizeFieldRefs<T extends readonly FieldRef[]>(fields: T): T {
+  return fields.every(f => typeof f === 'string')
+    ? fields
+    : (fields.map(f => normalizeFieldRef(f)) as readonly FieldRef[] as T);
 }
 
 /**
@@ -1031,10 +1126,10 @@ export function tableAST(
  * Adds `subquery` to the `related` of a normalized AST, at the position that
  * keeps it sorted.
  */
-export function insertRelated(
-  related: readonly CorrelatedSubquery[] | undefined,
-  subquery: CorrelatedSubquery,
-): readonly CorrelatedSubquery[] {
+export function insertRelated<F extends FieldRef = string>(
+  related: readonly CorrelatedSubquery<F>[] | undefined,
+  subquery: CorrelatedSubquery<F>,
+): readonly CorrelatedSubquery<F>[] {
   const normalized = normalizedRelated(subquery);
   if (related === undefined) {
     return [normalized];
@@ -1050,11 +1145,11 @@ export function insertRelated(
 // Conjunctions and disjunctions that are known to be normalized. The query
 // builder rebuilds its AST for every step, so this keeps the conditions that
 // did not change from being normalized over and over again.
-const normalizedConditions = new WeakSet<Condition>();
+const normalizedConditions = new WeakSet<Condition<FieldRef>>();
 
-function normalizeRelated(
-  related: readonly CorrelatedSubquery[],
-): readonly CorrelatedSubquery[] {
+function normalizeRelated<F extends FieldRef = string>(
+  related: readonly CorrelatedSubquery<F>[],
+): readonly CorrelatedSubquery<F>[] {
   for (let i = 1; i < related.length; i++) {
     if (cmpRelated(related[i - 1], related[i]) > 0) {
       // Not Array.prototype.toSorted: Hermes (React Native) does not
@@ -1070,19 +1165,19 @@ function normalizeRelated(
  * field, in a fixed order (see {@link normalizedAST}). Its `subquery` must
  * already be normalized.
  */
-export function normalizedRelated(
-  related: CorrelatedSubquery,
-): Required<CorrelatedSubquery> {
+export function normalizedRelated<F extends FieldRef = string>(
+  related: CorrelatedSubquery<F>,
+): Required<CorrelatedSubquery<F>> {
   const {correlation, hidden, subquery, system, aggregate} = related;
   return {
     correlation: {
-      parentField: correlation.parentField,
-      childField: correlation.childField,
+      parentField: normalizeFieldRefs(correlation.parentField),
+      childField: normalizeFieldRefs(correlation.childField),
     },
     hidden,
     subquery,
     system,
-    aggregate,
+    aggregate: normalizeAggregate(aggregate),
   };
 }
 
@@ -1115,12 +1210,14 @@ function normalizeValuePosition<T extends ValuePosition>(v: T): T {
  * re-hashed to a different transformationHash than was stored, making it look
  * changed and re-execute on every view-syncer restart.
  */
-export function normalizeCondition(cond: Condition): Condition {
+export function normalizeCondition<F extends FieldRef = string>(
+  cond: Condition<F>,
+): Condition<F> {
   if (normalizedConditions.has(cond)) {
     return cond;
   }
   if (cond.type === 'simple') {
-    const normalized: Condition = {
+    const normalized: Condition<F> = {
       type: 'simple',
       op: cond.op,
       left: normalizeValuePosition(cond.left),
@@ -1130,7 +1227,7 @@ export function normalizeCondition(cond: Condition): Condition {
     return normalized;
   }
   if (cond.type === 'correlatedSubquery') {
-    const normalized: Condition = {
+    const normalized: Condition<F> = {
       type: 'correlatedSubquery',
       related: normalizedRelated(cond.related),
       op: cond.op,
@@ -1144,7 +1241,7 @@ export function normalizeCondition(cond: Condition): Condition {
   // Flatten the conditions of nested conjunctions of the same type and sort
   // them. The nested conditions are normalized (and thus flattened and sorted)
   // first.
-  const conditions: Condition[] = [];
+  const conditions: Condition<F>[] = [];
   for (const c of cond.conditions) {
     const n = normalizeCondition(c);
     if (n.type === cond.type) {
@@ -1161,7 +1258,7 @@ export function normalizeCondition(cond: Condition): Condition {
     return conditions[0];
   }
   conditions.sort(cmpCondition);
-  const normalized: Condition = {type: cond.type, conditions};
+  const normalized: Condition<F> = {type: cond.type, conditions};
   normalizedConditions.add(normalized);
   return normalized;
 }
@@ -1171,7 +1268,10 @@ export function normalizeCondition(cond: Condition): Condition {
  * {@link NormalizedAST} even if `ast` was normalized: the names it sorts by
  * are the ones that changed.
  */
-export function mapAST(ast: AST, mapper: NameMapper) {
+export function mapAST<F extends FieldRef = string>(
+  ast: AST<F>,
+  mapper: NameMapper,
+) {
   return transformAST(ast, {
     tableName: table => mapper.tableName(table),
     columnName: (table, col) => mapper.columnName(table, col),
@@ -1179,8 +1279,8 @@ export function mapAST(ast: AST, mapper: NameMapper) {
   });
 }
 
-export function mapCondition(
-  cond: Condition,
+export function mapCondition<F extends FieldRef = string>(
+  cond: Condition<F>,
   table: string,
   mapper: NameMapper,
 ) {
@@ -1191,7 +1291,7 @@ export function mapCondition(
   });
 }
 
-function cmpCondition(a: Condition, b: Condition): number {
+function cmpCondition(a: Condition<FieldRef>, b: Condition<FieldRef>): number {
   if (a.type === 'simple') {
     if (b.type !== 'simple') {
       return -1; // Order SimpleConditions first
@@ -1315,7 +1415,10 @@ function cmpLiteralValue(a: LiteralValue, b: LiteralValue): number {
   }
 }
 
-function cmpRelated(a: CorrelatedSubquery, b: CorrelatedSubquery): number {
+function cmpRelated(
+  a: CorrelatedSubquery<FieldRef>,
+  b: CorrelatedSubquery<FieldRef>,
+): number {
   return compareUTF8(must(a.subquery.alias), must(b.subquery.alias));
 }
 
