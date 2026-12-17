@@ -925,6 +925,16 @@ class TransactionProcessor {
   processDropColumn(msg: ColumnDrop) {
     const table = liteTableName(msg.table);
     const {column} = msg;
+    // Postgres drops the indexes that use a column along with it, but SQLite
+    // refuses to drop a column that an index uses. The change source emits
+    // `drop-index` changes for the indexes it knows about, but the replica
+    // can have others (e.g. partial indexes, which the DDL event functions
+    // leave out of their schema snapshots unless pgPartialIndexTriggers is
+    // set), so drop whichever indexes still use the column here.
+    for (const index of this.#indexesUsingColumn(table, column)) {
+      this.#db.db.exec(`DROP INDEX ${id(index)}`);
+      this.#lc.info?.(`dropped index ${index}, which uses ${table}.${column}`);
+    }
     this.#db.db.exec(`ALTER TABLE ${id(table)} DROP ${id(column)}`);
 
     // Delete from metadata table
@@ -933,6 +943,48 @@ class TransactionProcessor {
 
     this.#bumpVersions(msg.table);
     this.#lc.info?.(msg.tag, table, column);
+  }
+
+  /**
+   * Returns the indexes of `table` that use `column`, as a key or in the
+   * `WHERE` clause of a partial index. Renaming a column makes SQLite rewrite
+   * every reference to it in the table's index definitions, so the indexes
+   * whose definitions a rename changes are the ones that use it. The column
+   * is renamed back afterwards.
+   */
+  #indexesUsingColumn(table: string, column: string): string[] {
+    const db = this.#db.db;
+    const indexDefs = () =>
+      new Map(
+        db
+          .prepare(
+            `SELECT name, sql FROM sqlite_master
+               WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+          )
+          .all<{name: string; sql: string}>(table)
+          .map(({name, sql}) => [name, sql]),
+      );
+    const before = indexDefs();
+    if (before.size === 0) {
+      return [];
+    }
+    // SQLite compares column names case-insensitively.
+    const columns = new Set(
+      db
+        .prepare(`SELECT name FROM pragma_table_xinfo(?)`)
+        .all<{name: string}>(table)
+        .map(c => c.name.toLowerCase()),
+    );
+    let tmp = `${column}_dropping`;
+    while (columns.has(tmp.toLowerCase())) {
+      tmp += '_';
+    }
+    db.exec(`ALTER TABLE ${id(table)} RENAME ${id(column)} TO ${id(tmp)}`);
+    const after = indexDefs();
+    db.exec(`ALTER TABLE ${id(table)} RENAME ${id(tmp)} TO ${id(column)}`);
+    return [...before]
+      .filter(([name, sql]) => after.get(name) !== sql)
+      .map(([name]) => name);
   }
 
   processDropTable(drop: TableDrop) {

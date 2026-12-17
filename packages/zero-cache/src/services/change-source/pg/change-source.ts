@@ -1562,10 +1562,9 @@ class ChangeMaker {
    * - create tables
    * - create indexes
    *
-   * In the future the replication logic should be improved to handle this
-   * behavior in SQLite by dropping dependent indexes manually before dropping
-   * columns. This, for example, would be needed to properly support changing
-   * the type of a column that's indexed.
+   * The replicator also drops any replica index that still uses a column
+   * before dropping it, which covers indexes that the schema snapshots leave
+   * out (e.g. partial indexes without pgPartialIndexTriggers).
    */
   #makeSchemaChanges(
     lc: LogContext,
