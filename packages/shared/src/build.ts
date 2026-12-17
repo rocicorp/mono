@@ -50,6 +50,14 @@ export function makeDefine(
     ['process.env.ZERO_VERSION']: JSON.stringify(getVersion('zero')),
     ['process.env.DISABLE_MUTATION_RECOVERY']: 'false',
     ['process.env.DISABLE_REPLICACHE_INDEXES']: 'false',
+    // The build machine's ZERO_STORAGE_VERSION, to build (or test) a client
+    // that stores its data as a later storage version would; see
+    // zero-client/src/client/storage-version.ts. Unset is the empty string,
+    // not `undefined`: in a Node project vitest assigns these to process.env
+    // instead of inlining them, which would make it the string "undefined".
+    ['process.env.ZERO_STORAGE_VERSION']: JSON.stringify(
+      process.env.ZERO_STORAGE_VERSION ?? '',
+    ),
   };
   if (mode === 'unknown') {
     return define;

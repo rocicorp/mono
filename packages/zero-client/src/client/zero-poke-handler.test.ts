@@ -14,6 +14,7 @@ import type {MutationPatch} from '../../../zero-protocol/src/mutations-patch.ts'
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
 import {serverToClient} from '../../../zero-schema/src/name-mapper.ts';
+import {aggregateRowKey} from './keys.ts';
 import {MutationTracker} from './mutation-tracker.ts';
 import {PokeHandler, mergePokes} from './zero-poke-handler.ts';
 
@@ -1590,11 +1591,14 @@ describe('poke handler', () => {
         patch: [
           {
             op: 'put',
-            key: 'a/q1/0',
+            key: aggregateRowKey('aggregate:q1', {_0_key: 0}),
             value: {_0_key: 0, _0_value: 5, ['_0_version']: '01'},
           },
           // 'notInSchema' row dropped — not present.
-          {op: 'del', key: 'a/q1/0'},
+          {
+            op: 'del',
+            key: aggregateRowKey('aggregate:q1', {_0_key: 0}),
+          },
         ],
       },
     });

@@ -17,6 +17,7 @@ declare global {
     interface ProcessEnv {
       ['DISABLE_MUTATION_RECOVERY']?: string | undefined;
       ['DISABLE_REPLICACHE_INDEXES']?: string | undefined;
+      ['ZERO_STORAGE_VERSION']?: string | undefined;
     }
     interface Process {
       env: ProcessEnv;

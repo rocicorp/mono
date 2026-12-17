@@ -4,6 +4,7 @@ import {StorageFailureError} from '../../../replicache/src/storage-failure.ts';
 import {h64} from '../../../shared/src/hash.ts';
 import {createSchema} from '../../../zero-schema/src/builder/schema-builder.ts';
 import {string, table} from '../../../zero-schema/src/builder/table-builder.ts';
+import {STORAGE_VERSION} from './storage-version.ts';
 import {LOGGED_OUT_STORAGE_USER_ID, Zero} from './zero.ts';
 
 const schema = createSchema({
@@ -204,7 +205,7 @@ test('logged-out client uses a private storage sentinel for idb naming', async (
   });
 
   expect(zero.idbName).toEqual(
-    `rep:zero-${LOGGED_OUT_STORAGE_USER_ID}-o92aeop6ci3f:7:52.32bj126fs2e3f`,
+    `rep:zero-${LOGGED_OUT_STORAGE_USER_ID}-o92aeop6ci3f:7:${STORAGE_VERSION}.32bj126fs2e3f`,
   );
 
   await zero.close();

@@ -49,6 +49,11 @@ const schema = createSchema({
 });
 
 test('When what a client stores changes we may need to bump the storage version', () => {
+  if (process.env.ZERO_STORAGE_VERSION) {
+    // This pins what the default build stores; a build with
+    // ZERO_STORAGE_VERSION set stores something else on purpose.
+    return;
+  }
   // A poke part field that isn't in the poke below may be something new for
   // the client to store. Add it to the poke.
   expect(Object.keys(pokePartBodySchema.shape).sort()).toEqual([

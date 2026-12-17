@@ -1,15 +1,20 @@
+import {encodeFloat64AsString} from '../../../shared/src/float-to-ordered-string.ts';
 import {h128} from '../../../shared/src/hash.ts';
 import * as v from '../../../shared/src/valita.ts';
 import {AGGREGATE_TABLE_PREFIX} from '../../../zero-protocol/src/aggregate-table.ts';
 import type {CompoundKey} from '../../../zero-protocol/src/ast.ts';
 import type {Row} from '../../../zero-protocol/src/data.ts';
 import type {MutationID} from '../../../zero-protocol/src/mutation-id.ts';
-import {primaryKeyValueSchema} from '../../../zero-protocol/src/primary-key.ts';
+import {
+  primaryKeyValueSchema,
+  type PrimaryKeyValue,
+} from '../../../zero-protocol/src/primary-key.ts';
 import {isKeyedAggregateTableName} from '../../../zql/src/builder/builder.ts';
 import {
   AGGREGATE_KEY_COLUMN,
   AGGREGATE_PAYLOAD_COLUMNS,
 } from '../../../zql/src/ivm/aggregate.ts';
+import {STORAGE_VERSION} from './storage-version.ts';
 
 // The replicated row-version column the server stamps on synced rows; not part
 // of an aggregate's key. (Mirrors zero-cache's ZERO_VERSION_COLUMN_NAME, which
@@ -57,6 +62,19 @@ export function toPrimaryKeyString(
   return rowKey(ENTITIES_KEY_PREFIX, tableName, primaryKey, value);
 }
 
+/**
+ * From storage version 54 on, row keys sort as their primary keys do, so a
+ * table read from the replica is already in primary key order and
+ * `MemorySource.pushAdds` builds its index without sorting it. Before it a
+ * compound key is a hash and a numeric key is `String(n)`, which puts 10
+ * before 9. 54 rather than 53, because 1.11 canaries named their database
+ * with 53 and stored the old keys in it.
+ *
+ * The version checks are literal comparisons at each site: the build inlines
+ * STORAGE_VERSION, so they fold to `true` or `false` and a minifier drops the
+ * encoding this build never stores. A parameter, or a constant holding the
+ * 54, would not fold.
+ */
 function rowKey(
   prefix: string,
   tableName: string,
@@ -64,20 +82,76 @@ function rowKey(
   value: Row,
 ): string {
   if (primaryKey.length === 1) {
+    const val = v.parse(value[primaryKey[0]], primaryKeyValueSchema);
+    // A string or boolean already sorts as the primary key does.
     return (
       prefix +
       tableName +
       '/' +
-      v.parse(value[primaryKey[0]], primaryKeyValueSchema)
+      (STORAGE_VERSION >= 54 && typeof val === 'number'
+        ? encodeFloat64AsString(val + 0)
+        : val)
     );
   }
 
   const values = primaryKey.map(k => v.parse(value[k], primaryKeyValueSchema));
+  if (STORAGE_VERSION >= 54) {
+    return prefix + tableName + '/' + orderedCompoundKey(values);
+  }
   const str = JSON.stringify(values);
 
   const idSegment = u128ToDecimal(h128(str));
   return prefix + tableName + '/' + idSegment;
 }
+
+/**
+ * The longest compound key stored as is. A longer one is cut here and followed
+ * by `\0` and the hash of the whole key, so it stays unique and bounded, and
+ * sorts where its prefix does: only rows that agree on the whole prefix come
+ * out of the replica in hash order rather than primary key order.
+ */
+const MAX_COMPOUND_KEY_LENGTH = 128;
+
+/**
+ * The values joined so that `compareUTF8` on the keys, which is how Replicache
+ * orders them, is the primary key order: each string with `\0` as `\1\1` and
+ * `\1` as `\1\2`, so no value contains the `\0` that separates the columns
+ * and a value that is a prefix of another sorts first; numbers and booleans as
+ * {@link encodeFloat64AsString} (of `n + 0`, so -0 and 0 are one key) and
+ * `0`/`1`.
+ */
+function orderedCompoundKey(values: PrimaryKeyValue[]): string {
+  let s = '';
+  for (let i = 0; i < values.length; i++) {
+    if (i > 0) {
+      s += '\0';
+    }
+    const val = values[i];
+    if (typeof val === 'string') {
+      s +=
+        val.includes('\0') || val.includes('\x01')
+          ? val.replace(lowCharRe, escapeLowChar)
+          : val;
+    } else if (typeof val === 'number') {
+      // `+ 0` folds -0 into 0, which compare equal as primary keys.
+      s += encodeFloat64AsString(val + 0);
+    } else {
+      s += val ? '1' : '0';
+    }
+  }
+  if (s.length > MAX_COMPOUND_KEY_LENGTH) {
+    // Do not cut a surrogate pair in two.
+    const end =
+      MAX_COMPOUND_KEY_LENGTH -
+      (highSurrogateRe.test(s[MAX_COMPOUND_KEY_LENGTH - 1]) ? 1 : 0);
+    return s.slice(0, end) + '\0' + u128ToDecimal(h128(s));
+  }
+  return s;
+}
+
+const highSurrogateRe = /[\ud800-\udbff]/;
+const lowCharRe = /[\0\x01]/g;
+const escapeLowChar = (c: string) => (c === '\0' ? '\x01\x01' : '\x01\x02');
 
 const E19 = 10n ** 19n;
 

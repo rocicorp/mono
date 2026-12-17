@@ -437,7 +437,10 @@ function aggregateRowsPatchOp(
 ): PatchOperationInternal {
   switch (op.op) {
     case 'del':
-      return {op: 'del', key: aggregateRowKey(op.tableName, op.id)};
+      return {
+        op: 'del',
+        key: aggregateRowKey(op.tableName, op.id),
+      };
     case 'put':
       return {
         op: 'put',
