@@ -81,6 +81,7 @@ allowBuilds:
   protobufjs: true
 minimumReleaseAgeExclude:
   - ws@8.23.2
+  - '@rocicorp/zero-sqlite3@1.2.1'
 overrides:
   ws@>=8.0.0 <8.23.2: ^8.23.2
   # gcp-metadata 8 pins gaxios 7.1.3, which still pulls in vulnerable glob and
