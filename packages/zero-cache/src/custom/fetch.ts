@@ -145,13 +145,20 @@ export async function fetchFromAPIServer<T>(
     });
 
     if (!urlMatch(url, fetchConfig.allowedUrlPatterns ?? [])) {
-      const errorBody = apiFailedBody(
-        source,
-        ErrorReason.Internal,
-        source === 'push'
-          ? `URL "${url}" is not allowed by the ZERO_MUTATE_URL configuration`
-          : `URL "${url}" is not allowed by the ZERO_QUERY_URL configuration`,
-      );
+      const parsed = URL.parse(url);
+      let message: string;
+      if (parsed && (parsed.username !== '' || parsed.password !== '')) {
+        // Keep the credentials out of the error and the logs.
+        parsed.username = '';
+        parsed.password = '';
+        message = `URL "${parsed}" must not include a username or password`;
+      } else {
+        message =
+          source === 'push'
+            ? `URL "${url}" is not allowed by the ZERO_MUTATE_URL configuration`
+            : `URL "${url}" is not allowed by the ZERO_QUERY_URL configuration`;
+      }
+      const errorBody = apiFailedBody(source, ErrorReason.Internal, message);
       requestMetricAttrs = apiRequestMetricAttrs(metricAttrs, {
         result: 'url_not_allowed',
         attemptCount,
@@ -403,11 +410,18 @@ export async function fetchFromAPIServer<T>(
  * - "https://*.*.example.com/endpoint" - Matches two subdomains (e.g., "https://api.v1.example.com/endpoint")
  * - "https://api.example.com/*" - Matches any path under /
  * - "https://api.example.com/:version/endpoint" - Matches with named parameter (e.g., "https://api.example.com/v1/endpoint")
+ *
+ * A URL with a username or password never matches: URLPattern treats them as
+ * wildcards, and fetch refuses such URLs.
  */
 export function urlMatch(
   url: string,
   allowedUrlPatterns: readonly URLPattern[],
 ): boolean {
+  const parsed = URL.parse(url);
+  if (!parsed || parsed.username !== '' || parsed.password !== '') {
+    return false;
+  }
   for (const pattern of allowedUrlPatterns) {
     if (pattern.test(url)) {
       return true;
