@@ -365,6 +365,16 @@ function simpleConditionToSQL(filter: SimpleCondition): SQLQuery {
 }
 
 /**
+ * The longest `IN` list whose values are bound one by one. SQLite cannot see
+ * the values of a list it reads with `json_each`: it plans for 25 values of
+ * average frequency, and so can pass over the index that seeks a few rare
+ * ones. Bound values it looks up in its statistics, as it does for `=`.
+ * Running the statement costs about the same either way at any length, so
+ * this only bounds the statement's text.
+ */
+const MAX_BOUND_IN_VALUES = 1000;
+
+/**
  * Renders `filter`'s operator and right operand against an already-rendered
  * left operand.
  */
@@ -372,12 +382,27 @@ function comparisonToSQL(filter: SimpleCondition, left: SQLQuery): SQLQuery {
   const {op} = filter;
   if (op === 'IN' || op === 'NOT IN') {
     switch (filter.right.type) {
-      case 'literal':
+      case 'literal': {
+        const {value} = filter.right;
+        if (
+          op === 'IN' &&
+          Array.isArray(value) &&
+          value.length > 0 &&
+          value.length <= MAX_BOUND_IN_VALUES
+        ) {
+          const values = value.map(
+            v => sql`${toSQLiteType(v, valueTypeOf(v))}`,
+          );
+          // SQLite parses `x IN (?)` as `x = +?`, and the `+` keeps it from
+          // looking the value up in its statistics.
+          return values.length === 1
+            ? sql`${left} = ${values[0]}`
+            : sql`${left} IN (${sql.join(values, sql`,`)})`;
+        }
         return sql`${left} ${sql.__dangerous__rawValue(
           filter.op,
-        )} (SELECT value FROM json_each(${JSON.stringify(
-          filter.right.value,
-        )}))`;
+        )} (SELECT value FROM json_each(${JSON.stringify(value)}))`;
+      }
       case 'static':
         throw new Error(
           'Static parameters must be replaced before conversion to SQL',
