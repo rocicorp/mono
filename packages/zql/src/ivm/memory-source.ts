@@ -935,11 +935,11 @@ function mustSplitEdit(
   for (const {splitEditKeys} of connections) {
     if (splitEditKeys) {
       for (const key of splitEditKeys) {
+        // Not `valuesEqual`: that has join semantics, where null doesn't
+        // equal null, and a key that stays null hasn't changed.
         if (
-          !valuesEqual(
-            change[SourceChangeIndex.ROW][key],
-            change[SourceChangeIndex.OLD_ROW][key],
-          )
+          (change[SourceChangeIndex.ROW][key] ?? null) !==
+          (change[SourceChangeIndex.OLD_ROW][key] ?? null)
         ) {
           return true;
         }
