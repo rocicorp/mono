@@ -1,6 +1,5 @@
 import {gzip} from 'node:zlib';
 import type {LogContext} from '@rocicorp/logger';
-import {CloudEvent, HTTP} from 'cloudevents';
 import {nanoid} from 'nanoid';
 import {stringify} from '../../../shared/src/bigint-json.ts';
 import {isJSONValue, type JSONObject} from '../../../shared/src/json.ts';
@@ -39,13 +38,62 @@ let publishFn: PublisherFn = (lc, {type}) => {
 
 const attributeValueSchema = v.union(v.string(), v.number(), v.boolean());
 
-const eventSchema = v.record(attributeValueSchema);
-
-type PartialEvent = v.Infer<typeof eventSchema>;
-
 // Note: This conforms to the format of the knative K_CE_OVERRIDES binding:
 // https://github.com/knative/eventing/blob/main/docs/spec/sources.md#sinkbinding
-const extensionsObjectSchema = v.object({extensions: eventSchema});
+const extensionsObjectSchema = v.object({
+  extensions: v.record(attributeValueSchema),
+});
+
+const ATTRIBUTE_NAME = /^[a-z0-9]+$/;
+const INVALID_URI_CHARS = /[\s\\]|%(?![0-9a-f]{2})/i;
+const RFC3339 =
+  /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i;
+
+const nonEmpty = v.string().assert(s => s.length > 0, 'must not be empty');
+// The source is normally a task ID, so relative references are valid.
+const uriReference = nonEmpty.assert(
+  s => !INVALID_URI_CHARS.test(s) && URL.canParse(s, 'https://example.org/'),
+  'expected a URI reference',
+);
+
+// Validate after applying overrides: they can replace standard attributes too.
+const cloudEventSchema = v
+  .object({
+    specversion: v.literal('1.0'),
+    id: nonEmpty,
+    source: uriReference,
+    type: nonEmpty,
+    time: v
+      .string()
+      .assert(s => RFC3339.test(s), 'expected an RFC 3339 timestamp'),
+    datacontenttype: nonEmpty,
+    dataschema: uriReference
+      .assert(s => URL.canParse(s), 'expected an absolute URI')
+      .optional(),
+    subject: nonEmpty.optional(),
+    data: attributeValueSchema,
+  })
+  .rest(v.union(v.string(), v.number().assert(Number.isInteger), v.boolean()));
+
+// CloudEvents 1.0 HTTP binary mode: data goes in the body, datacontenttype
+// becomes Content-Type and all other attributes become ce-* headers.
+// https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md#31-binary-content-mode
+function binaryMessage({
+  data,
+  ...attributes
+}: v.Infer<typeof cloudEventSchema>) {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(attributes)) {
+    // 1.0 replaced the 0.3 schemaurl attribute with dataschema.
+    if (!ATTRIBUTE_NAME.test(name) || name === 'schemaurl') {
+      throw new TypeError(`Invalid CloudEvents 1.0 attribute: ${name}`);
+    }
+    const header = name === 'datacontenttype' ? 'content-type' : `ce-${name}`;
+    headers[header] =
+      name === 'time' ? new Date(attributes.time).toISOString() : String(value);
+  }
+  return {attributes, headers, body: String(data)};
+}
 
 async function base64gzip(str: string): Promise<string> {
   const {promise: gzipped, resolve, reject} = resolver<Buffer>();
@@ -73,7 +121,7 @@ export function initEventSink(
     return;
   }
 
-  let overrides: PartialEvent = {};
+  let overrides: v.Infer<typeof extensionsObjectSchema>['extensions'] = {};
 
   const overridesJSON =
     cloudEvent.extensionOverrides ?? envValue(cloudEvent.extensionOverridesEnv);
@@ -90,33 +138,39 @@ export function initEventSink(
     const json = stringify(event);
     const data = await base64gzip(json);
 
-    return new CloudEvent({
-      id: nanoid(),
-      source: taskID,
-      type,
-      time,
-      // Pass `data` as text/plain to prevent intermediaries from
-      // base64-decoding it. It is the responsibility of the final processor
-      // to recognize that datacontentencoding === "gzip" and unpack the
-      // `data` accordingly before parsing it.
-      datacontenttype: 'text/plain',
-      datacontentencoding: 'gzip',
-      data,
-      ...overrides,
-    });
+    const cloudEvent = v.parse(
+      {
+        specversion: '1.0',
+        id: nanoid(),
+        source: taskID,
+        type,
+        time,
+        // Pass `data` as text/plain to prevent intermediaries from
+        // base64-decoding it. It is the responsibility of the final processor
+        // to recognize that datacontentencoding === "gzip" and unpack the
+        // `data` accordingly before parsing it.
+        datacontenttype: 'text/plain',
+        datacontentencoding: 'gzip',
+        data,
+        ...overrides,
+      },
+      cloudEventSchema,
+    );
+    return binaryMessage(cloudEvent);
   }
 
   lc.debug?.(`Publishing ZeroEvents to ${sinkURI}`);
 
   publishFn = async (lc, event) => {
-    let cloudEvent: CloudEvent<string>;
+    let message: ReturnType<typeof binaryMessage>;
     try {
-      cloudEvent = await createCloudEvent(event);
+      message = await createCloudEvent(event);
     } catch (e) {
       lc.error?.(`Error creating CloudEvent ${event.type}`, e);
       return;
     }
-    lc.debug?.(`Publishing CloudEvent: ${cloudEvent.type}`);
+    const {type} = message.attributes;
+    lc.debug?.(`Publishing CloudEvent: ${type}`);
 
     for (let i = 0; i < MAX_PUBLISH_ATTEMPTS; i++) {
       if (i > 0) {
@@ -124,22 +178,18 @@ export function initEventSink(
         await sleep(INITIAL_PUBLISH_BACKOFF_MS * 2 ** (i - 1));
       }
       try {
-        await send(sinkURI, cloudEvent, attemptTimeoutMs);
-        // Avoid logging the (possibly large and) unreadable data field.
-        const {data: _, ...event} = cloudEvent;
-        lc.info?.(`Published CloudEvent: ${cloudEvent.type}`, {event});
+        await send(sinkURI, message, attemptTimeoutMs);
+        lc.info?.(`Published CloudEvent: ${type}`, {event: message.attributes});
         return;
       } catch (e) {
         if (e instanceof NonRetryableResponseError) {
-          lc.error?.(`Sink rejected ${cloudEvent.type}. Not retrying.`, e);
+          lc.error?.(`Sink rejected ${type}. Not retrying.`, e);
           return;
         }
-        lc.warn?.(`Error publishing ${cloudEvent.type} (attempt ${i + 1})`, e);
+        lc.warn?.(`Error publishing ${type} (attempt ${i + 1})`, e);
       }
     }
-    lc.warn?.(
-      `Dropped ${cloudEvent.type} after ${MAX_PUBLISH_ATTEMPTS} attempts`,
-    );
+    lc.warn?.(`Dropped ${type} after ${MAX_PUBLISH_ATTEMPTS} attempts`);
   };
 }
 
@@ -157,26 +207,18 @@ function envValue(name: string | undefined): string | undefined {
  * Sends the event in binary mode. Only a 2xx response counts as delivered:
  * a 5xx, 408 or 429 response, a timeout or a connection error throws an
  * Error to be retried, and any other response throws a
- * {@link NonRetryableResponseError}. (The `cloudevents` package's
- * `httpTransport` resolves on any response and has no timeout.)
+ * {@link NonRetryableResponseError}.
  */
 async function send(
   sinkURI: string,
-  event: CloudEvent<string>,
+  {headers, body}: ReturnType<typeof binaryMessage>,
   timeoutMs: number,
 ): Promise<void> {
-  const message = HTTP.binary(event);
-  const headers: Record<string, string> = {};
-  for (const [name, value] of Object.entries(message.headers)) {
-    if (value !== undefined) {
-      headers[name] = Array.isArray(value) ? value.join(', ') : String(value);
-    }
-  }
   const signal = AbortSignal.timeout(timeoutMs);
   const res = await fetch(sinkURI, {
     method: 'POST',
     headers,
-    body: String(message.body),
+    body,
     signal,
   });
   // Read the body, within the same timeout, to release the connection.

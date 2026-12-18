@@ -59,7 +59,6 @@
     "@rocicorp/zero-sqlite3": "^1.2.1",
     "@types/basic-auth": "^1.1.8",
     "basic-auth": "^2.0.1",
-    "cloudevents": "^10.0.0",
     "compare-utf8": "^0.2.3",
     "defu": "^6.1.7",
     "eventemitter3": "^5.0.4",

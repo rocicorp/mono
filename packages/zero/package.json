@@ -150,7 +150,6 @@
     "basic-auth": "^2.0.1",
     "chalk-template": "^1.1.2",
     "chokidar": "^4.0.3",
-    "cloudevents": "^10.0.0",
     "command-line-args": "^6.0.2",
     "command-line-usage": "^7.0.4",
     "compare-utf8": "^0.2.3",
