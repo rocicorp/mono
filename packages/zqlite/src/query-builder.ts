@@ -406,29 +406,79 @@ function comparisonToSQL(filter: SimpleCondition, left: SQLQuery): SQLQuery {
   )} ${valuePositionToSQL(filter.right)}`;
 }
 
+const ASCII = /^\p{ASCII}*$/u;
+
+// The only characters whose toLowerCase() holds an ASCII character: the Kelvin
+// sign lowers to `k`, and `İ` to `i` and a combining dot, which is two
+// characters for `_` to match.
+const KELVIN = '\u212a';
+const CAPITAL_I_WITH_DOT = '\u0130';
+// The pattern characters those can match differently: k, i, and `_`.
+const KELVIN_MATCHES = /k/i;
+const CAPITAL_I_WITH_DOT_MATCHES = /[i_]/i;
+
 function likeConditionToSQL(filter: SimpleCondition, left: SQLQuery): SQLQuery {
-  const {op} = filter;
-  // Mirror Postgres pattern-matching semantics:
-  //  * LIKE is case-sensitive. The replica connection runs with
-  //    `PRAGMA case_sensitive_like = ON` (see db.ts), so the bare LIKE
-  //    operator is case-sensitive.
-  //  * ILIKE is case-insensitive. We lower() both operands using the
-  //    Unicode-aware lower() that @rocicorp/zero-sqlite3 provides via ICU,
-  //    mirroring the toLowerCase() used by the in-memory IVM matcher
-  //    (see zql/src/builder/like.ts).
+  const {op, right} = filter;
+  // Mirror the in-memory IVM matcher (zql/src/builder/like.ts):
+  //  * LIKE is case-sensitive. SQLite's GLOB is case-sensitive and its LIKE
+  //    is not, so LIKE compiles to GLOB (see likeToGlob).
+  //  * ILIKE lowers both operands. The IVM matcher uses toLowerCase(), and
+  //    here the Unicode-aware lower() that @rocicorp/zero-sqlite3 provides
+  //    via ICU. lower() is slow, since it looks up every character of every
+  //    row, so an ASCII pattern uses SQLite's LIKE, which folds the case of
+  //    ASCII letters only. That agrees unless the text holds a character
+  //    that lowers to an ASCII one the pattern can match, so those rows go
+  //    through lower().
   //  * Backslash is the default escape character in Postgres and in the IVM
   //    matcher, but SQLite has no default, so we specify `ESCAPE '\'`
   //    explicitly. The SQL literal '\' is a single backslash (SQLite does not
   //    process backslash escapes inside string literals).
-  const caseInsensitive = op === 'ILIKE' || op === 'NOT ILIKE';
-  const negated = op === 'NOT LIKE' || op === 'NOT ILIKE';
-  const likeOp = sql.__dangerous__rawValue(negated ? 'NOT LIKE' : 'LIKE');
-
-  const right = valuePositionToSQL(filter.right);
-  if (caseInsensitive) {
-    return sql`lower(${left}) ${likeOp} lower(${right}) ESCAPE '\\'`;
+  const negation = sql.__dangerous__rawValue(
+    op === 'NOT LIKE' || op === 'NOT ILIKE' ? 'NOT ' : '',
+  );
+  const value = right.type === 'literal' ? right.value : undefined;
+  if (op === 'LIKE' || op === 'NOT LIKE') {
+    const pattern =
+      typeof value === 'string'
+        ? sql`${likeToGlob(value)}`
+        : valuePositionToSQL(right);
+    return sql`${left} ${negation}GLOB ${pattern}`;
   }
-  return sql`${left} ${likeOp} ${right} ESCAPE '\\'`;
+  const pattern = valuePositionToSQL(right);
+  const lowered = sql`lower(${left}) ${negation}LIKE lower(${pattern}) ESCAPE '\\'`;
+  if (typeof value !== 'string' || !ASCII.test(value)) {
+    return lowered;
+  }
+  const like = sql`${left} ${negation}LIKE ${pattern} ESCAPE '\\'`;
+  const guards: SQLQuery[] = [];
+  if (KELVIN_MATCHES.test(value)) {
+    guards.push(sql`instr(${left}, ${KELVIN})`);
+  }
+  if (CAPITAL_I_WITH_DOT_MATCHES.test(value)) {
+    guards.push(sql`instr(${left}, ${CAPITAL_I_WITH_DOT})`);
+  }
+  if (guards.length === 0) {
+    return like;
+  }
+  return sql`(CASE WHEN ${sql.join(guards, sql` OR `)} THEN ${lowered} ELSE ${like} END)`;
+}
+
+/**
+ * The GLOB pattern that matches what `pattern` matches as a LIKE with `\` as
+ * the escape character. GLOB has no escape character, so a literal `*`, `?`
+ * or `[` goes in brackets.
+ */
+function likeToGlob(pattern: string): string {
+  return pattern.replace(/\\?./gsu, token => {
+    if (token === '%') {
+      return '*';
+    }
+    if (token === '_') {
+      return '?';
+    }
+    const c = token.length > 1 && token[0] === '\\' ? token.slice(1) : token;
+    return c === '*' || c === '?' || c === '[' ? `[${c}]` : c;
+  });
 }
 
 /** The extraction of a JSON path leaf (the path string is a bound parameter). */
