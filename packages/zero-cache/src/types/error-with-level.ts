@@ -24,9 +24,21 @@ export class ProtocolErrorWithLevel extends ProtocolError {
 export function getLogLevel(error: unknown): LogLevel {
   return error instanceof ProtocolErrorWithLevel
     ? error.logLevel
-    : isProtocolError(error)
+    : isProtocolError(error) || isConnectionClosed(error)
       ? 'warn'
       : 'error';
+}
+
+/**
+ * postgres.js rejects with this (a plain Error, not a PostgresError) when the
+ * server or a proxy closes a connection. It is transient: the client
+ * reconnects and resumes from its CVR.
+ */
+function isConnectionClosed(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as {code?: unknown}).code === 'CONNECTION_CLOSED'
+  );
 }
 
 export function wrapWithProtocolError(error: unknown): ProtocolError {
