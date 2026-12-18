@@ -4,8 +4,8 @@ import {configForVersion} from './vitest.config.ts';
 // The view-syncer suites again, with advancements cycling between having
 // their IVM derivation held in an in-memory batch overlay, written through to
 // the replica snapshot, and switched from one to the other partway. See
-// vitest.config.mixed-ivm.ts. On the newest Postgres
-// only, which is the one pull requests test against.
+// vitest.config.mixed-ivm.ts. On Postgres 18 only, which is the version
+// pull requests test against.
 const merged = mergeConfig(configForVersion(18, import.meta.url), {
   test: {
     name: 'zero-cache/pg-18/mixed-ivm-writes',
