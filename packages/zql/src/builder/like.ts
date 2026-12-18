@@ -15,26 +15,33 @@ export function getLikePredicate(
 const likePatternRe = /_|%|\\/;
 
 function getLikeOp(pattern: string, flags: 'i' | ''): (lhs: string) => boolean {
+  if (flags === '') {
+    return getCaseSensitiveLikeOp(pattern);
+  }
+  // ILIKE lowers both sides with toLowerCase(), like the lower() the zqlite
+  // replica uses (see zqlite/src/query-builder.ts). A case-insensitive RegExp
+  // would fold case differently: it uppercases, and folds no character outside
+  // ASCII to one inside it, so `K` (the Kelvin sign) would not match `k`.
+  const op = getCaseSensitiveLikeOp(pattern.toLowerCase());
+  return (lhs: string) => op(lhs.toLowerCase());
+}
+
+function getCaseSensitiveLikeOp(pattern: string): (lhs: string) => boolean {
   // if lhs does not contain '%' or '_' then it is a simple string comparison.
   // if it does contain '%' or '_' then it is a regex comparison.
   // '%' is a wildcard for any number of characters
   // '_' is a wildcard for a single character
   // Postgres SQL allows escaping using `\`.
-
   if (!likePatternRe.test(pattern)) {
-    if (flags === 'i') {
-      const rhsLower = pattern.toLowerCase();
-      return (lhs: string) => lhs.toLowerCase() === rhsLower;
-    }
     return (lhs: string) => lhs === pattern;
   }
-  const re = patternToRegExp(pattern, flags);
+  const re = patternToRegExp(pattern);
   return (lhs: string) => re.test(lhs);
 }
 
 const specialCharsRe = /[$()*+.?[\]\\^{|}]/;
 
-function patternToRegExp(source: string, flags: '' | 'i' = ''): RegExp {
+function patternToRegExp(source: string): RegExp {
   // There are a few cases:
   // % => .*
   // _ => .
@@ -74,5 +81,8 @@ function patternToRegExp(source: string, flags: '' | 'i' = ''): RegExp {
   // flag was wrong on both counts: it let `^`/`$` match interior line boundaries
   // (false positives, e.g. 'fooa\nbar' LIKE 'foo_') while the wildcards still
   // skipped newlines (false negatives, e.g. 'a\nb' NOT LIKE 'a%b').
-  return new RegExp(pattern + '$', flags + 's');
+  //
+  // The `u` flag makes `.` match a code point rather than a UTF-16 code unit,
+  // as `_` matches one character in SQLite.
+  return new RegExp(pattern + '$', 'su');
 }
