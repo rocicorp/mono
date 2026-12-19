@@ -79,7 +79,10 @@ allowBuilds:
   '@rocicorp/zero-sqlite3': true
   esbuild: true
   protobufjs: true
+minimumReleaseAgeExclude:
+  - ws@8.23.4
 overrides:
+  ws@>=8.0.0 <8.23.4: ^8.23.4
   # gcp-metadata 8 pins gaxios 7.1.3, which still pulls in vulnerable glob and
   # minimatch through rimraf. Later gaxios 7 releases remove that dependency.
   'gcp-metadata@8>gaxios': ^7.3.1
