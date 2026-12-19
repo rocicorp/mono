@@ -2007,18 +2007,6 @@ test('pusher does not skip mutations when the pending list is reordered', async 
   ).toEqual([`${other}:3`]);
 });
 
-test('a requested reconnect resends pending mutations on the new socket', async () => {
-  const z = zeroForTest();
-  await z.triggerConnected();
-  const mutations = [pushMutation(z.clientID, 1)];
-  const sent = await pushAndReadSocket(z, mutations);
-  expect(sent).toEqual([`${z.clientID}:1`]);
-
-  await z.connection.reconnect();
-  await z.triggerConnected();
-  expect(await pushAndReadSocket(z, mutations)).toEqual(sent);
-});
-
 test('pusher resends every pending mutation after a reconnect', async () => {
   // We track what we have sent per connection. On a new connection we don't
   // know how much of what we sent on the old socket actually got there, so we
@@ -4619,6 +4607,23 @@ describe('CRUD', () => {
   });
   const makeZero = () =>
     zeroForTest({schema: {...schema, enableLegacyMutators: true}});
+
+  test('reconnect automatically resends an unacknowledged mutation', async () => {
+    const z = makeZero();
+    await z.triggerConnected();
+    const first = await z.socket;
+    await z.mutate.issue.insert({id: 'a'});
+    await vi.advanceTimersByTimeAsync(0);
+    const push = ['push', {mutations: [{clientID: z.clientID, id: 1}]}];
+    expect(first.jsonMessages).toMatchObject([push]);
+
+    await z.connection.reconnect();
+    await z.triggerConnected();
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = await z.socket;
+    expect(replacement).not.toBe(first);
+    expect(replacement.jsonMessages).toMatchObject([push]);
+  });
 
   test('create', async () => {
     const z = makeZero();

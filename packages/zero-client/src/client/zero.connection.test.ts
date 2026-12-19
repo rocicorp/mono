@@ -14,6 +14,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 test('reconnect replaces a connected socket without changing the client or auth', async () => {
@@ -38,8 +39,9 @@ test('reconnect replaces a connected socket without changing the client or auth'
   expect(await z.socket).toBe(replacement);
 });
 
-test('reconnect from a connected listener starts a fresh cookie handshake', async () => {
-  const z = zeroForTest();
+test('reconnect from a connected listener starts a fresh cookie handshake immediately', async () => {
+  vi.useFakeTimers();
+  const z = zeroForTest({auth: undefined});
   const first = await z.socket;
   const unsubscribe = z.connection.state.subscribe(state => {
     if (state.name === ConnectionStatus.Connected) {
@@ -49,8 +51,9 @@ test('reconnect from a connected listener starts a fresh cookie handshake', asyn
   });
 
   await z.triggerConnected();
-  await z.waitForConnectionStatus(ConnectionStatus.Connecting);
+  await vi.advanceTimersByTimeAsync(0);
   expect(first.closed).toBe(true);
+  expect(z.connectingStart()).toBe(Date.now());
   expect(await z.socket).not.toBe(first);
   await z.triggerConnected();
 });
