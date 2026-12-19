@@ -636,6 +636,9 @@ export async function connectPgClient(
     await db`SELECT 1`.simple().execute();
     return db;
   } catch (e) {
+    // The caller never gets the pool, so nothing else can end it (e.g. when
+    // the caller retries).
+    void db.end().catch(() => {});
     if (isPostgresConfigError(e)) {
       throw new ConfigurationError(
         'Unable to connect to Postgres. Check your database configuration.',

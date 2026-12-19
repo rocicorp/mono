@@ -90,6 +90,13 @@ function probes() {
   });
 }
 
+// The errors that ended a counted connection attempt, so that callers can tell
+// a database that can't be connected to from a failure on a working
+// connection.
+const attemptFailures = new WeakSet<object>();
+
+const MAX_CAUSE_DEPTH = 8;
+
 /**
  * The `onconnect` hook (added by Zero's postgres.js patch) that counts the
  * outcome of each connection attempt for `role`.
@@ -105,8 +112,31 @@ export function countConnectionAttempts(
     const code = dbFailureCode(err);
     if (code !== undefined) {
       connectionAttempts().add(1, {role, result: 'failure', code});
+      attemptFailures.add(err);
     }
   };
+}
+
+/**
+ * Whether `err`, or an error in its `cause` chain, ended a connection attempt
+ * counted as a failure in `zero.db.connection_attempts`: the database refused
+ * or couldn't be reached, as opposed to a query failing on a working
+ * connection. Always false without Zero's postgres.js patch, which provides
+ * the hook.
+ */
+export function isConnectionAttemptFailure(err: unknown): boolean {
+  let current = err;
+  for (
+    let depth = 0;
+    depth < MAX_CAUSE_DEPTH && typeof current === 'object' && current !== null;
+    depth++
+  ) {
+    if (attemptFailures.has(current)) {
+      return true;
+    }
+    current = (current as {cause?: unknown}).cause;
+  }
+  return false;
 }
 
 /**
