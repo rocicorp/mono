@@ -1,6 +1,7 @@
 import {consoleLogSink, LogContext} from '@rocicorp/logger';
 import {must} from '../../../shared/src/must.ts';
 import {getNormalizedZeroConfig} from '../config/zero-config.ts';
+import {startDbHealthProbes} from '../observability/db-health.ts';
 import {initEventSink} from '../observability/events.ts';
 import {exitAfter, runUntilKilled} from '../services/life-cycle.ts';
 import {ActiveUsersGauge} from '../services/view-syncer/active-users-gauge.ts';
@@ -34,12 +35,20 @@ export default async function runWorker(
   startOtelAuto(createLogContext(config, 'reaper', 0, false), 'reaper', 0);
   lc = createLogContext(config, 'reaper');
   initEventSink(lc, config);
+  startDbHealthProbes(lc, config.dbHealth.probeIntervalMs);
   startAnonymousTelemetry(lc, config);
 
   const {cvr} = config;
   const shard = getShardID(config);
+  // The CVR health probe runs here rather than in each syncer: one reaper runs
+  // per zero-cache, and a probe keeps its pool from going idle, so probing in
+  // every syncer would hold a CVR connection open per syncer. The second
+  // connection lets a probe run while a purge batch holds the first; it closes
+  // again once idle.
   const cvrDB = await connectPgClient(lc, cvr.db, `sync-cvr-purger`, {
-    max: 1,
+    max: 2,
+    role: 'cvr',
+    healthProbe: true,
   });
   await initViewSyncerSchema(lc, cvrDB, shard);
   parent.send(['ready', {ready: true}]);

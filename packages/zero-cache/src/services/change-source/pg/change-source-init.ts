@@ -97,7 +97,9 @@ export async function initializePostgresChangeSource(
   },
   streamInboundTimeoutMs?: number | undefined,
 ): Promise<InitializeResult> {
-  const db = await connectPgClient(lc, upstreamURI, 'change-source-init');
+  const db = await connectPgClient(lc, upstreamURI, 'change-source-init', {
+    role: 'upstream-replication',
+  });
   try {
     await ensureShardSchema(
       lc,

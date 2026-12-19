@@ -171,6 +171,7 @@ export async function initialSync(
     const copyProfiler = profileCopy ? await CpuProfiler.connect() : null;
     sql = await connectPgClient(lc, upstreamURI, 'initial-sync', {
       connection: UPSTREAM_SESSION_SETTINGS,
+      role: 'upstream-replication',
     });
     await checkUpstreamConfig(sql);
 
@@ -236,6 +237,7 @@ export async function initialSync(
         upstreamURI,
         'initial-sync-copy-worker',
         {
+          role: 'upstream-replication',
           max: numWorkers,
           ['max_lifetime']: 120 * 60, // set a long (2h) limit for COPY streaming
           connection: UPSTREAM_SESSION_SETTINGS,
@@ -659,7 +661,7 @@ async function acquireExportedSnapshotForShadowSync<T>(
     lc,
     upstreamURI,
     'shadow-initial-sync-snapshot',
-    {max: 1},
+    {max: 1, role: 'upstream-replication'},
   );
   return holder.begin(Mode.READONLY, async tx => {
     const [{lsn, snapshot}] = await tx<{snapshot: string; lsn: string}[]>`

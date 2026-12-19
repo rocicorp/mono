@@ -191,6 +191,7 @@ export async function* streamBackfill(
     afterSnapshotForTesting,
   } = opts;
   const db = await connectPgClient(lc, upstreamURI, 'backfill-stream', {
+    role: 'upstream-replication',
     // The COPY is a single stream that must outlive the entire table download,
     // so allow a very long (24h) connection lifetime.
     ['max_lifetime']: 24 * 60 * 60,
@@ -540,6 +541,7 @@ async function createSnapshotTransaction(
     upstreamURI,
     'backfill-replication-session',
     {
+      role: 'upstream-replication',
       ['fetch_types']: false, // Necessary for the streaming protocol
       connection: {replication: 'database'}, // https://www.postgresql.org/docs/current/protocol-replication.html
     },

@@ -16,6 +16,10 @@ import postgres from 'postgres';
  * this happens. Initial sync and backfill only wait for their COPY connections
  * to close when this returns `true`.
  *
+ * Version 2 adds the `onconnect` option, which reports the outcome of each
+ * connection attempt (counted in `zero.db.connection_attempts`). Without the
+ * patch the option is ignored, and only the database health probes report.
+ *
  * A later version of the patch can raise the number to mark new fixes.
  */
 export function hasPostgresPatch(): boolean {

@@ -17,6 +17,11 @@ import postgres, {type Notice, type PostgresType} from 'postgres';
 import {BigIntJSON, type JSONValue} from '../../../shared/src/bigint-json.ts';
 import {randInt} from '../../../shared/src/rand.ts';
 import {resolvePgTls} from '../db/tls/settings.ts';
+import {
+  countConnectionAttempts,
+  registerDbHealthProbe,
+  type DbRole,
+} from '../observability/db-health.ts';
 import {ConfigurationError} from './configuration-error.ts';
 import {
   DATE,
@@ -518,6 +523,18 @@ export function pgClient(
      *    watchdog would reset a perfectly healthy connection.
      */
     liveness?: 'inactivity-timeout' | 'keepalive';
+    /**
+     * What the connection is for. Each connection attempt is counted in
+     * `zero.db.connection_attempts` under this role (with Zero's
+     * postgres.js patch), as are connections that copy this client's options
+     * (e.g. replication sessions).
+     */
+    role?: DbRole;
+    /**
+     * Probe this pool's health periodically (see startDbHealthProbes()). Set
+     * on one long-lived pool per role. Requires `role`.
+     */
+    healthProbe?: boolean;
   },
   opts?: TypeOptions,
 ): PostgresDB {
@@ -566,7 +583,12 @@ export function pgClient(
 
   // Set connections to expire between 5 and 10 minutes to free up state on PG.
   const maxLifetimeSeconds = randInt(5 * 60, 10 * 60);
-  const {liveness = 'inactivity-timeout', ...pgOptions} = options ?? {};
+  const {
+    liveness = 'inactivity-timeout',
+    role,
+    healthProbe = false,
+    ...pgOptions
+  } = options ?? {};
   const providedConnection = pgOptions.connection ?? {};
 
   // postgres.js supports a custom socket factory via the `socket` option,
@@ -580,13 +602,17 @@ export function pgClient(
         : inactivityTimeoutSocket(socketLc),
   };
 
-  return postgres(connectionURI, {
+  const db = postgres(connectionURI, {
     ...postgresTypeConfig(opts),
     onnotice,
+    ...(role ? {onconnect: countConnectionAttempts(role)} : {}),
     ['max_lifetime']: maxLifetimeSeconds,
     // Close idle connections cleanly before the socket inactivity timer
     // (which cannot distinguish an idle pool connection from a hung query)
-    // resets them.
+    // resets them. Keep it above the database health probe interval
+    // (ZERO_DB_HEALTH_PROBE_INTERVAL_MS, 45 s by default), so that a probe
+    // reuses a pooled connection instead of opening a new one each time, and
+    // below SOCKET_INACTIVITY_TIMEOUT_MS (120 s).
     ['idle_timeout']: 60,
     ssl,
     ...socketFactory,
@@ -596,6 +622,10 @@ export function pgClient(
       ['application_name']: applicationName,
     },
   });
+  if (role && healthProbe) {
+    registerDbHealthProbe(role, db);
+  }
+  return db;
 }
 
 export async function connectPgClient(
