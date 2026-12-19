@@ -1,4 +1,5 @@
 import {consoleLogSink, LogContext} from '@rocicorp/logger';
+import {AbortError} from '../../../shared/src/abort-error.ts';
 import {assert} from '../../../shared/src/asserts.ts';
 import {must} from '../../../shared/src/must.ts';
 import {promiseVoid} from '../../../shared/src/resolved-promises.ts';
@@ -9,8 +10,16 @@ import {getNormalizedZeroConfig} from '../config/zero-config.ts';
 import {deleteLiteDB} from '../db/delete-lite-db.ts';
 import {registerSQLiteCorruptionDiagnosticTarget} from '../db/sqlite-corruption.ts';
 import {warmupConnections} from '../db/warmup.ts';
-import {startDbHealthProbes} from '../observability/db-health.ts';
-import {initEventSink, publishCriticalEvent} from '../observability/events.ts';
+import {
+  isConnectionAttemptFailure,
+  startDbHealthProbes,
+  type DbRole,
+} from '../observability/db-health.ts';
+import {
+  initEventSink,
+  publishCriticalEvent,
+  publishEvent,
+} from '../observability/events.ts';
 import {getOrCreateGauge} from '../observability/metrics.ts';
 import {InitCleanup} from '../services/change-source/common/init-cleanup.ts';
 import type {PgChangeLogPurgeLocker} from '../services/change-source/common/replica-restore.ts';
@@ -19,7 +28,10 @@ import {initializePostgresChangeSource} from '../services/change-source/pg/chang
 import {createBackupCleanupMonitor} from '../services/change-streamer/backup-cleanup-monitor-factory.ts';
 import type {BackupMonitor} from '../services/change-streamer/backup-monitor.ts';
 import {ChangeStreamerHttpServer} from '../services/change-streamer/change-streamer-http.ts';
-import {initializeStreamer} from '../services/change-streamer/change-streamer-service.ts';
+import {
+  initializeStreamer,
+  REPLICATION_STATUS_ERROR_DELAY_THRESHOLD_MS,
+} from '../services/change-streamer/change-streamer-service.ts';
 import type {ChangeStreamerService} from '../services/change-streamer/change-streamer.ts';
 import {DEFAULT_READINESS_GRACE_PERIOD_MS} from '../services/change-streamer/restore-admission.ts';
 import {initChangeStreamerSchema} from '../services/change-streamer/schema/init.ts';
@@ -32,6 +44,8 @@ import {
 import {getServerTLS} from '../services/change-streamer/tls.ts';
 import {
   exitAfter,
+  FORCEFUL_SHUTDOWN,
+  GRACEFUL_SHUTDOWN,
   runUntilKilled,
   SupportingProcesses,
 } from '../services/life-cycle.ts';
@@ -45,6 +59,7 @@ import {
   ReplicationStatusPublisher,
 } from '../services/replicator/replication-status.ts';
 import {sqliteFileBytes} from '../services/replicator/sqlite-change-log-observability.ts';
+import {RunningState} from '../services/running-state.ts';
 import {warnIfPostgresUnpatched} from '../types/pg-patch.ts';
 import {connectPgClient, type PostgresDB} from '../types/pg.ts';
 import {
@@ -69,6 +84,18 @@ let lc = new LogContext('info', {}, consoleLogSink);
 // themselves (e.g. as 'Replicating' status events), and are thus not
 // published as 'Initializing' errors.
 let running = false;
+
+// Set when the worker is told to shut down while waiting for its databases,
+// which is not an error to publish.
+let shuttingDown = false;
+
+// How long to wait before trying a database again at startup. Slower than the
+// running change-streamer's retries (25 ms up to 10 s): a database that
+// refuses connections at startup is typically down, misconfigured or out of
+// connections, and is in no hurry. The cap stays at 60 s so that each
+// 3-minute window of the database health rules still sees the failures.
+const STARTUP_INITIAL_RETRY_DELAY_MS = 5_000;
+const STARTUP_MAX_RETRY_DELAY_MS = 60_000;
 
 export default async function runWorker(
   parent: Worker,
@@ -132,6 +159,14 @@ export default async function runWorker(
   // than in Postgres (i.e. the change DB), to which no connection is made.
   const sqliteChangeLogEnabled = upstream.pgHighAvailabilityReplication;
   const pgChangeLogEnabled = !sqliteChangeLogEnabled;
+
+  await waitForDatabases(lc, parent, [
+    ...(upstream.type === 'pg'
+      ? [{uri: upstream.db, role: 'upstream-replication' as const}]
+      : []),
+    ...(pgChangeLogEnabled ? [{uri: change.db, role: 'change' as const}] : []),
+  ]);
+
   const changeDB = pgChangeLogEnabled
     ? await connectChangeDB(lc, change.db, shard)
     : null;
@@ -508,6 +543,107 @@ export default async function runWorker(
 }
 
 /**
+ * Waits until each database accepts a connection, before initialization
+ * (which runs once, and exits on any error) acquires anything. A failure to
+ * connect is retried with backoff rather than exiting, so that the process
+ * stays up and its connection attempts are exported
+ * (zero.db.connection_attempts), and the database's recovery is seen.
+ *
+ * Only failures that the metric counts are retried
+ * ({@link isConnectionAttemptFailure}); anything else, or any failure without
+ * Zero's postgres.js patch, exits as before. As when running, a failure is
+ * published as a replication status error once the retry delay passes
+ * REPLICATION_STATUS_ERROR_DELAY_THRESHOLD_MS, which with these delays is from
+ * the first failure, here at stage 'Initializing'.
+ */
+async function waitForDatabases(
+  lc: LogContext,
+  parent: Worker,
+  dbs: {uri: string; role: DbRole}[],
+): Promise<void> {
+  const state = new RunningState('change-streamer database check', {
+    initialRetryDelay: STARTUP_INITIAL_RETRY_DELAY_MS,
+    maxRetryDelay: STARTUP_MAX_RETRY_DELAY_MS,
+  });
+  const stopListening = stopOnShutdown(lc, parent, state);
+  // Checked before each attempt, and after the last one succeeds, since a
+  // shutdown can be requested while a check is in flight.
+  const throwIfStopped = () => {
+    if (!state.shouldRun()) {
+      throw new AbortError('shutdown requested during startup');
+    }
+  };
+  try {
+    for (const {uri, role} of dbs) {
+      for (;;) {
+        throwIfStopped();
+        try {
+          const db = await connectPgClient(
+            lc,
+            uri,
+            'change-streamer-startup-check',
+            {max: 1, role},
+          );
+          await db.end();
+          break;
+        } catch (e) {
+          if (!isConnectionAttemptFailure(e)) {
+            throw e;
+          }
+          const backoff = state.backoff(lc, e);
+          // Read after backoff() has increased the delay, as when running.
+          // Not awaited, so that an unavailable event sink can't delay a
+          // shutdown.
+          if (state.retryDelay > REPLICATION_STATUS_ERROR_DELAY_THRESHOLD_MS) {
+            publishEvent(lc, replicationStatusError(lc, 'Initializing', e));
+          }
+          await backoff;
+        }
+      }
+    }
+    throwIfStopped();
+  } finally {
+    stopListening();
+  }
+}
+
+/**
+ * Stops `state`, ending its backoff wait, when the worker is told to shut down
+ * while waiting for its databases, before runUntilKilled() takes over its
+ * signals. Returns a function that stops listening.
+ *
+ * A forked worker gets no signal listeners here, as a signal without any
+ * terminates it outright, which is all that is needed before anything is
+ * acquired. Its parent can still disconnect, though, and an in-process
+ * worker's signals are only events, with no default action.
+ */
+function stopOnShutdown(
+  lc: LogContext,
+  parent: Worker,
+  state: RunningState,
+): () => void {
+  const events: string[] = [
+    'disconnect',
+    ...(singleProcessMode()
+      ? [...GRACEFUL_SHUTDOWN, ...FORCEFUL_SHUTDOWN]
+      : []),
+  ];
+  const listeners = events.map(event => {
+    const listener = () => {
+      shuttingDown = true;
+      state.stop(lc, new AbortError(`${event} during startup`));
+    };
+    parent.once(event, listener);
+    return [event, listener] as const;
+  });
+  return () => {
+    for (const [event, listener] of listeners) {
+      parent.off(event, listener);
+    }
+  };
+}
+
+/**
  * Connects the startup-time client used for change-streamer initialization
  * and handoff / takeover, and ensures that the change DB schema is
  * initialized / up-to-date. Steady-state clients are managed by the
@@ -540,7 +676,7 @@ if (!singleProcessMode()) {
         process.env,
         ...process.argv.slice(2),
       ).catch(async e => {
-        if (!running) {
+        if (!running && !shuttingDown) {
           await publishCriticalEvent(
             lc,
             replicationStatusError(lc, 'Initializing', e),

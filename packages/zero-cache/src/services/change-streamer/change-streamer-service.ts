@@ -269,7 +269,7 @@ export async function initializeStreamer(
   );
 }
 
-const REPLICATION_STATUS_ERROR_DELAY_THRESHOLD_MS = 5000;
+export const REPLICATION_STATUS_ERROR_DELAY_THRESHOLD_MS = 5000;
 
 // How long the change log may be unavailable before declining to serve from it
 // stops looking like normal startup ordering. Subscriptions can arrive before
