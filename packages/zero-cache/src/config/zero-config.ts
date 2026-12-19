@@ -1453,6 +1453,25 @@ export const zeroOptions = {
     },
   },
 
+  dbHealth: {
+    probeIntervalMs: {
+      type: v.number().optional(() => 45_000),
+      desc: [
+        `The interval at which each zero-cache process probes the health of the`,
+        `databases it uses (upstream, CVR, change) with a {bold SELECT 1} on one of`,
+        `its pooled connections. Results are reported via the`,
+        `{bold zero.db.probes} opentelemetry metric, alongside`,
+        `{bold zero.db.connection_attempts}, and let an idle server still report`,
+        `whether its databases are usable.`,
+        ``,
+        `Keep this below the connection pools' 60 second idle timeout, so that a`,
+        `probe reuses a pooled connection rather than opening a new one.`,
+        ``,
+        `A negative or 0 value disables the probes.`,
+      ],
+    },
+  },
+
   adminPassword: {
     type: v.string().optional(),
     desc: [

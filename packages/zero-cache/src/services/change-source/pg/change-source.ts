@@ -164,6 +164,8 @@ export class PostgresChangeSource implements ChangeSource {
       max: 3,
       idle_timeout: 60,
       connection: UPSTREAM_SESSION_SETTINGS,
+      role: 'upstream-replication',
+      healthProbe: true,
     });
     this.#upstreamUri = upstreamUri;
     this.#shard = shard;

@@ -9,6 +9,7 @@ import {getNormalizedZeroConfig} from '../config/zero-config.ts';
 import {deleteLiteDB} from '../db/delete-lite-db.ts';
 import {registerSQLiteCorruptionDiagnosticTarget} from '../db/sqlite-corruption.ts';
 import {warmupConnections} from '../db/warmup.ts';
+import {startDbHealthProbes} from '../observability/db-health.ts';
 import {initEventSink, publishCriticalEvent} from '../observability/events.ts';
 import {getOrCreateGauge} from '../observability/metrics.ts';
 import {InitCleanup} from '../services/change-source/common/init-cleanup.ts';
@@ -118,6 +119,7 @@ export default async function runWorker(
     sqliteCorruptionChecks,
   );
   initEventSink(lc, config);
+  startDbHealthProbes(lc, config.dbHealth.probeIntervalMs);
   if (upstream.type === 'pg') {
     warnIfPostgresUnpatched(lc);
   }
@@ -520,7 +522,7 @@ async function connectChangeDB(
     lc,
     connectionURI,
     'change-streamer-init',
-    {max: 5},
+    {max: 5, role: 'change', healthProbe: true},
     {sendStringAsJson: true},
   );
   void warmupConnections(lc, changeDB, 'change').catch(() => {});

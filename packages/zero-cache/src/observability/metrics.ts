@@ -16,7 +16,8 @@ export type Category =
   | 'replica' // health of replica and litestream backup
   | 'sync' // replica to client
   | 'mutation'
-  | 'server';
+  | 'server'
+  | 'db'; // health of the Postgres databases zero-cache uses
 
 let meter: Meter | undefined;
 

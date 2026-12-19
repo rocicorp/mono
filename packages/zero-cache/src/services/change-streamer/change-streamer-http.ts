@@ -450,6 +450,7 @@ export class ChangeStreamerHttpClient
       ? pgClient(lc, changeDB, 'change-streamer-discovery', {
           max: 1,
           ['idle_timeout']: 15,
+          role: 'change',
         })
       : undefined;
     this.#changeStreamerURI = changeStreamerURI;

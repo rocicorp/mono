@@ -17,6 +17,7 @@ import {getNormalizedZeroConfig} from '../config/zero-config.ts';
 import {CustomQueryTransformer} from '../custom-queries/transform-query.ts';
 import {registerSQLiteCorruptionDiagnosticTarget} from '../db/sqlite-corruption.ts';
 import {warmupConnections} from '../db/warmup.ts';
+import {startDbHealthProbes} from '../observability/db-health.ts';
 import {initEventSink} from '../observability/events.ts';
 import {getOrCreateGauge} from '../observability/metrics.ts';
 import {exitAfter, runUntilKilled} from '../services/life-cycle.ts';
@@ -97,6 +98,7 @@ export default async function runWorker(
   );
   lc = createLogContext(config, 'syncer', workerIndex);
   initEventSink(lc, config);
+  startDbHealthProbes(lc, config.dbHealth.probeIntervalMs);
 
   const {cvr, upstream, enableCrudMutations} = config;
 
@@ -116,6 +118,8 @@ export default async function runWorker(
     `sync-worker-${pid}-cvr`,
     {
       max: must(cvr.maxConnsPerWorker, 'cvr.maxConnsPerWorker must be set'),
+      // Probed by the reaper (see reaper.ts).
+      role: 'cvr',
     },
     // Every number in the CVR is a JavaScript number, but JSONB returns a large
     // one as digits, which would otherwise be parsed as a bigint.
@@ -129,6 +133,11 @@ export default async function runWorker(
             upstream.maxConnsPerWorker,
             'upstream.maxConnsPerWorker must be set',
           ),
+          role: 'upstream-mutations',
+          // One probe per zero-cache: a probe keeps its pool from going idle,
+          // so probing in every syncer would hold an upstream connection open
+          // per syncer. (Without CRUD mutations there is no pool to probe.)
+          healthProbe: workerIndex === 0,
         })
       : undefined;
 
