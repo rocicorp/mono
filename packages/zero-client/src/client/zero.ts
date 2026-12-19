@@ -743,6 +743,7 @@ export class Zero<
       this.#connectionManager,
       this.#lc,
       auth => this.#setAuth(auth),
+      () => this.#reconnect(),
     );
     this.#mutationTracker.setClientIDAndWatch(
       rep.clientID,
@@ -2000,6 +2001,32 @@ export class Zero<
   ): void {
     attempt.events.push([new Date(), event]);
     lc.debug?.('Connect event', event);
+  }
+
+  async #reconnect(): Promise<void> {
+    if (!this.#connectionManager.is(ConnectionStatus.Connected)) {
+      return;
+    }
+
+    const socket = this.#socket;
+    // A connected listener can run before the handshake completes or is canceled.
+    try {
+      await this.#connectionReadyResolver.promise;
+    } catch {
+      return;
+    }
+    if (this.#socket !== socket) {
+      return;
+    }
+
+    this.#disconnect(
+      this.#lc,
+      new ClientError({
+        kind: ClientErrorKind.CleanClose,
+        message: 'Reconnect requested by the application',
+      }),
+      CLOSE_CODE_NORMAL,
+    );
   }
 
   #disconnect(lc: LogContext, reason: ZeroError, closeCode?: CloseCode): void {

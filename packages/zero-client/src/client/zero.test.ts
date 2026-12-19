@@ -4608,6 +4608,23 @@ describe('CRUD', () => {
   const makeZero = () =>
     zeroForTest({schema: {...schema, enableLegacyMutators: true}});
 
+  test('reconnect automatically resends an unacknowledged mutation', async () => {
+    const z = makeZero();
+    await z.triggerConnected();
+    const first = await z.socket;
+    await z.mutate.issue.insert({id: 'a'});
+    await vi.advanceTimersByTimeAsync(0);
+    const push = ['push', {mutations: [{clientID: z.clientID, id: 1}]}];
+    expect(first.jsonMessages).toMatchObject([push]);
+
+    await z.connection.reconnect();
+    await z.triggerConnected();
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = await z.socket;
+    expect(replacement).not.toBe(first);
+    expect(replacement.jsonMessages).toMatchObject([push]);
+  });
+
   test('create', async () => {
     const z = makeZero();
     const zql = createBuilder(schema);
