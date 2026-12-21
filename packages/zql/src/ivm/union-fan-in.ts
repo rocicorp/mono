@@ -303,7 +303,6 @@ function* mergeFetches(
   comparator: (l: Node, r: Node) => number,
 ): IterableIterator<Node | 'yield'> {
   const iterators = fetches.map(i => i[Symbol.iterator]());
-  let threw = false;
   try {
     const current: (Node | null)[] = [];
     let lastNodeYielded: Node | undefined;
@@ -368,26 +367,17 @@ function* mergeFetches(
       lastNodeYielded = minNode;
       yield merged;
     }
-  } catch (e) {
-    threw = true;
+  } finally {
+    // Close every branch however the merge ends: at the end of the input, on
+    // an error or when the consumer stops early. `return()` rather than
+    // `throw()`, since not every iterator implements `throw()` and a branch
+    // left open keeps its SQLite cursor, which makes the connection busy.
     for (const iter of iterators) {
       try {
-        iter.throw?.(e);
+        iter.return?.();
       } catch (_cleanupError) {
-        // error in the iter.throw cleanup,
+        // error in the iter.return cleanup,
         // catch so other iterators are cleaned up
-      }
-    }
-    throw e;
-  } finally {
-    if (!threw) {
-      for (const iter of iterators) {
-        try {
-          iter.return?.();
-        } catch (_cleanupError) {
-          // error in the iter.return cleanup,
-          // catch so other iterators are cleaned up
-        }
       }
     }
   }
