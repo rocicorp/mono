@@ -41,15 +41,13 @@ export function typeErrors(
         files: ['misuse.ts'],
       }),
     );
-    const tsc = join(
-      dirname(
-        createRequire(import.meta.url).resolve('typescript/package.json'),
-      ),
-      'bin/tsc',
+    const tsrs = join(
+      dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
+      'bin/tsrs',
     );
     const {error, stdout, stderr} = spawnSync(
       process.execPath,
-      [tsc, '--pretty', 'false'],
+      [tsrs, '--pretty', 'false'],
       {cwd: dir, encoding: 'utf8'},
     );
     // Set when node could not start or the output overflowed its buffer.

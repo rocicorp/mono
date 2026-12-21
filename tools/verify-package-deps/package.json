@@ -6,7 +6,7 @@
   "scripts": {
     "verify": "node src/verify-package-deps.ts",
     "verify:fix": "node src/verify-package-deps.ts --fix",
-    "check-types": "tsc",
+    "check-types": "tsrs",
     "format": "oxfmt .",
     "check-format": "oxfmt --check .",
     "lint": "oxlint --quiet --config ../../oxlint.config.ts",
@@ -19,7 +19,7 @@
   "devDependencies": {
     "@types/node": "^24.19.4",
     "oxfmt": "^0.74.0",
-    "typescript": "~7.0.2"
+    "typescript": "~7.1.2"
   },
   "engines": {
     "node": "^24.0.0 || >=26.0.0"

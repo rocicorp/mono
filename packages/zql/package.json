@@ -7,8 +7,8 @@
   "scripts": {
     "format": "oxfmt .",
     "check-format": "oxfmt --check .",
-    "check-types": "tsc",
-    "check-types:watch": "tsc --watch",
+    "check-types": "tsrs",
+    "check-types:watch": "tsrs --watch",
     "lint": "oxlint --quiet --config ../../oxlint.config.ts",
     "test": "vitest run",
     "test:watch": "vitest watch",
@@ -27,7 +27,8 @@
     "otel": "workspace:*",
     "oxfmt": "^0.74.0",
     "shared": "workspace:*",
-    "typescript": "~7.0.2",
+    "tsrs": "~7.1.0",
+    "typescript": "~7.1.2",
     "vitest": "^5.0.5",
     "zero-protocol": "workspace:*",
     "zero-types": "workspace:*"

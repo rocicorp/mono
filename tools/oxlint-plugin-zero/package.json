@@ -9,7 +9,7 @@
     "test:watch": "vitest watch",
     "format": "oxfmt .",
     "check-format": "oxfmt --check .",
-    "check-types": "tsc",
+    "check-types": "tsrs",
     "lint": "oxlint --quiet --config ../../oxlint.config.ts",
     "fmt": "oxfmt .",
     "check-fmt": "oxfmt --check ."
@@ -17,7 +17,7 @@
   "devDependencies": {
     "oxfmt": "^0.74.0",
     "oxlint": "^1.89.0",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vitest": "^5.0.5"
   },
   "engines": {

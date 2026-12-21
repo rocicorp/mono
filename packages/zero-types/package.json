@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check-types": "tsc",
-    "check-types:watch": "tsc --watch",
+    "check-types": "tsrs",
+    "check-types:watch": "tsrs --watch",
     "format": "oxfmt .",
     "check-format": "oxfmt --check .",
     "lint": "oxlint --quiet --config ../../oxlint.config.ts src/",
@@ -17,7 +17,7 @@
   "devDependencies": {
     "oxfmt": "^0.74.0",
     "shared": "workspace:*",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vitest": "^5.0.5"
   },
   "packageManager": "pnpm@11.11.0"

@@ -11,7 +11,7 @@
     "lint": "oxlint --quiet --config ../../oxlint.config.ts .",
     "format": "oxfmt .",
     "check-format": "oxfmt --check .",
-    "check-types": "tsc --noEmit",
+    "check-types": "tsrs --noEmit",
     "fmt": "oxfmt .",
     "check-fmt": "oxfmt --check ."
   },
@@ -19,7 +19,7 @@
     "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^5.0.5",
     "oxfmt": "^0.74.0",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vitest": "^5.0.5"
   },
   "packageManager": "pnpm@11.11.0"

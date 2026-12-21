@@ -42,8 +42,9 @@
     "playwright": "^1.60.0",
     "syncpack": "^14.3.1",
     "tsnapi": "^0.3.3",
+    "tsrs": "~7.1.0",
     "turbo": "^2.9.14",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vitest": "^5.0.5",
     "zx": "^8.8.5"
   },

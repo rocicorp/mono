@@ -347,7 +347,7 @@ function runViteBuild(config: InlineConfig, label: string) {
 }
 
 async function build() {
-  // Run vite build and tsc in parallel
+  // Run vite build and tsrs in parallel
   const startTime = performance.now();
 
   // Clean output directory for normal builds (preserve for bundle size dashboard and watch mode)
@@ -359,17 +359,17 @@ async function build() {
     // For bundle size dashboard, build a single minified bundle
     await runViteBuild(bundleSizeConfig, 'vite build (bundle sizes)');
   } else if (watchMode) {
-    // Watch mode: run vite and tsc in watch mode
+    // Watch mode: run vite and tsrs in watch mode
     const viteConfig = await getViteConfig();
     viteConfig.build = {...viteConfig.build, watch: {}};
     await Promise.all([
       runViteBuild(viteConfig, 'vite build (watch)'),
       exec(
-        'tsc -p tsconfig.client.json --watch --preserveWatchOutput',
+        'tsrs -p tsconfig.client.json --watch --preserveWatchOutput',
         'client dts (watch)',
       ),
       exec(
-        'tsc -p tsconfig.server.json --watch --preserveWatchOutput',
+        'tsrs -p tsconfig.server.json --watch --preserveWatchOutput',
         'server dts (watch)',
       ),
     ]);
@@ -378,8 +378,8 @@ async function build() {
     const viteConfig = await getViteConfig();
     await Promise.all([
       runViteBuild(viteConfig, 'vite build'),
-      exec('tsc -p tsconfig.client.json', 'client dts'),
-      exec('tsc -p tsconfig.server.json', 'server dts'),
+      exec('tsrs -p tsconfig.client.json', 'client dts'),
+      exec('tsrs -p tsconfig.server.json', 'server dts'),
     ]);
 
     await makeBinFilesExecutable();

@@ -21,8 +21,8 @@
     "bench": "vitest run --config vitest.config.bench.ts",
     "bench:bmf": "BENCH_OUTPUT_FORMAT=json pnpm run bench 2>&1 | node ../shared/src/tool/mitata-json-to-bmf.ts",
     "bench:bmf:silent": "pnpm run bench:bmf --silent",
-    "check-types": "tsc",
-    "check-types:watch": "tsc --watch"
+    "check-types": "tsrs",
+    "check-types:watch": "tsrs --watch"
   },
   "dependencies": {
     "@rocicorp/lock": "^2.0.2",
@@ -39,7 +39,7 @@
     "playwright": "^1.60.0",
     "replicache": "workspace:*",
     "shared": "workspace:*",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vitest": "^5.0.5",
     "zero-permissions": "workspace:*",
     "zero-protocol": "workspace:*",

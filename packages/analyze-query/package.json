@@ -6,8 +6,8 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "check-types": "tsc",
-    "check-types:watch": "tsc --watch",
+    "check-types": "tsrs",
+    "check-types:watch": "tsrs --watch",
     "format": "oxfmt .",
     "check-format": "oxfmt --check .",
     "lint": "oxlint --quiet --config ../../oxlint.config.ts src/",

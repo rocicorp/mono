@@ -5,8 +5,8 @@
   "type": "module",
   "module": "true",
   "scripts": {
-    "check-types": "tsc",
-    "check-types:watch": "tsc --watch",
+    "check-types": "tsrs",
+    "check-types:watch": "tsrs --watch",
     "test": "vitest run",
     "test:watch": "vitest watch",
     "test:chromium": "VITEST_BROWSER=chromium vitest run",
