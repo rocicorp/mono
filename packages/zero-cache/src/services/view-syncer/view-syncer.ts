@@ -713,7 +713,12 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
       clientGroupID,
       // On failure, cancel the #stateChanges subscription. The run()
       // loop will then await #cvrStore.flushed() which rejects if necessary.
-      () => this.#stateChanges.cancel(),
+      // A run() that is still waiting for initialization is stopped with
+      // the error instead.
+      e => {
+        this.#initialized.reject(e);
+        this.#stateChanges.cancel();
+      },
     );
     this.#setTimeout = setTimeoutFn;
     this.#now = now;
@@ -791,7 +796,7 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
           // one: stop so that all of them, not only the one whose operation
           // reloaded the CVR, start over.
           const e = clientSchemaMissingError(this.#cvr);
-          this.#stateChanges.fail(e);
+          this.#failRun(e);
           throw e;
         }
         if (reloaded && this.#cvr.pinnedUser !== null) {
@@ -804,9 +809,7 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
             // the one validated here. The connection state of this instance
             // cannot be trusted: stop it so that every client reconnects to
             // a fresh instance, which validates them against the stored pin.
-            this.#stateChanges.fail(
-              e instanceof Error ? e : new Error(String(e)),
-            );
+            this.#failRun(e);
             throw e;
           }
         }
@@ -829,7 +832,7 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
           // one validated here. Stop so that every client, not only the one
           // whose operation failed, reconnects to a fresh instance that
           // validates it against the stored pin.
-          this.#stateChanges.fail(e);
+          this.#failRun(e);
         }
         throw e;
       } finally {
@@ -1331,6 +1334,21 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
     }
   }
 
+  /**
+   * Stops run() with `e`. run() iterates #stateChanges once the service is
+   * initialized, but awaits #initialized (via readyState()) until then, so
+   * both are failed. Failing only #stateChanges left a service whose
+   * initialization never completed (e.g. its CVR was purged) waiting on
+   * readyState() forever: every later idle-shutdown check threw "Reconnect
+   * required" before reaching the shutdown path, and the ServiceRunner kept
+   * the service for the life of the process.
+   */
+  #failRun(e: unknown) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    this.#initialized.reject(err); // A no-op once initialized.
+    this.#stateChanges.fail(err);
+  }
+
   #scheduleShutdown(delayMs = 0) {
     if (this.#shuttingDown) {
       return;
@@ -1343,8 +1361,8 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
       // this check happens.
       void this.#runInLockWithCVR(() => {}).catch(e =>
         // If an error occurs (e.g. ownership change), propagate the error
-        // to the main run() loop via the #stateChanges Subscription.
-        this.#stateChanges.fail(e),
+        // to the main run() loop (see #failRun).
+        this.#failRun(e),
       );
     }, delayMs);
   }
@@ -1447,8 +1465,8 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
         );
       } catch (e) {
         // If an error occurs (e.g. ownership change), propagate the error
-        // to the main run() loop via the #stateChanges Subscription.
-        this.#stateChanges.fail(e instanceof Error ? e : new Error(String(e)));
+        // to the main run() loop (see #failRun).
+        this.#failRun(e);
       }
     }, delay);
   }
@@ -2138,8 +2156,8 @@ export class ViewSyncerService implements ViewSyncer, ActivityBasedService {
         this.#removeExpiredQueries(lc, cvr),
       ).catch(e =>
         // If an error occurs (e.g. ownership change), propagate the error
-        // to the main run() loop via the #stateChanges Subscription.
-        this.#stateChanges.fail(e),
+        // to the main run() loop (see #failRun).
+        this.#failRun(e),
       );
     }, delay);
   }
