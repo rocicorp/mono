@@ -41,6 +41,17 @@ auditConfig:
     # other dev tooling). No 4.0.8 on npm yet. The ReDoS needs
     # attacker-controlled glob patterns.
     - GHSA-fc5q-39xc-vjpf
+    # domutils <=4.0.2 (2.x and 3.x via cheerio, css-select and htmlparser2 in
+    # the replicache-doc Docusaurus build). Only fixed in domutils 4, which drops
+    # isTag(). cheerio-select and css-select 4 and 5 call it, and no
+    # cheerio-select release supports domutils 4, so it cannot be overridden.
+    # The issues need attacker-controlled HTML; the docs build only parses ours.
+    - GHSA-42h4-gpjh-8xhf
+    - GHSA-67qx-9g9r-35qr
+    - GHSA-qx47-vpjg-465w
+    - GHSA-f3vc-4w2g-4762
+    - GHSA-5pwf-qwq7-cwxj
+    - GHSA-pvqx-4ghw-x6gp
 
 minimumReleaseAgeExclude:
   - 'ws@8.23.4'
@@ -79,6 +90,7 @@ overrides:
   browserslist@<4.28.7: ^4.28.7
   compression@<1.8.2: ^1.8.2
   cross-spawn@>=7.0.0 <7.1.0: ^7.1.0
+  css-what@<8.1.0: ^8.1.0
   deepmerge-ts@<8.0.0: ^8.0.0
   effect@<3.22.1: ^3.22.1
   esbuild: '0.28.2'
@@ -89,7 +101,9 @@ overrides:
   # glob 10 callers (rimraf 5 and archiver-utils 5) use glob/globSync/sync,
   # which remain compatible in glob 14.
   glob@>=10.0.0 <=14.0.5: ^14.0.6
-  hono@<4.13.16: ^4.13.16
+  hono@<4.13.26: ^4.13.26
+  # hast-util-raw 9.2 moves to parse5 8, which fixes the parse5 7 advisory.
+  hast-util-raw@<9.2.2: ^9.2.2
   http-proxy-middleware@>=0.8.0 <2.0.12: ^2.0.12
   image-size@>=2.0.0 <2.0.3: ^2.0.3
   joi@>=17.1.1 <17.13.9: ^17.13.9
@@ -98,13 +112,21 @@ overrides:
   minimatch@>=10.0.0 <10.2.1: ^10.2.1
   minimatch@>=10.0.0 <10.2.3: ^10.2.3
   minimatch@>=11.0.6 <11.0.10: ^11.0.10
-  mysql2@<3.22.0: ^3.22.0
+  mysql2@<3.24.7: ^3.24.7
   nanoid@<3.3.18: ^3.3.18
   node-forge@<1.4.4: ^1.4.4
+  # cheerio (Docusaurus) and babel-plugin-jsx-dom-expressions (vite-plugin-solid)
+  # still pin parse5 7; both only use parse/serialize, which parse5 8 keeps.
+  parse5@>=7 <8.1.1: ^8.1.1
   playwright@<1.55.1: ^1.55.1
-  postcss-selector-parser@<7.1.6: ^7.1.6
+  # simple-plist (via expo's xcode) pins plist 3; it only calls parse/build,
+  # which are unchanged in plist 5.
+  plist@<5.0.1: ^5.0.1
+  postcss-selector-parser@<7.1.8: ^7.1.8
   postcss@<8.5.18: ^8.5.18
   qs@<6.16.0: ^6.16.0
+  semver@>=6.0.0 <6.3.2: ^6.3.2
+  semver@>=7.0.0 <7.8.6: ^7.8.6
   seroval@<1.6.11: ^1.6.11
   serialize-javascript@<7.1.3: ^7.1.3
   shell-quote@<1.8.4: ^1.8.4
