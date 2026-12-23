@@ -55,7 +55,7 @@ describe('ConnectionImpl', () => {
   describe('connect', () => {
     test('returns early when not in terminal state', async () => {
       isInTerminalStateMock.mockReturnValue(false);
-      const connection = new ConnectionImpl(manager, lc, setAuthSpy);
+      const connection = new ConnectionImpl(manager, lc, setAuthSpy, vi.fn());
 
       await connection.connect();
 
@@ -75,7 +75,7 @@ describe('ConnectionImpl', () => {
       };
       const nextStatePromise = Promise.resolve(state);
       waitForStateChangeMock.mockReturnValue(nextStatePromise);
-      const connection = new ConnectionImpl(manager, lc, setAuthSpy);
+      const connection = new ConnectionImpl(manager, lc, setAuthSpy, vi.fn());
 
       await connection.connect();
 
@@ -95,7 +95,7 @@ describe('ConnectionImpl', () => {
       };
       const nextStatePromise = Promise.resolve(state);
       waitForStateChangeMock.mockReturnValue(nextStatePromise);
-      const connection = new ConnectionImpl(manager, lc, setAuthSpy);
+      const connection = new ConnectionImpl(manager, lc, setAuthSpy, vi.fn());
 
       await connection.connect({auth: 'test-token-123'});
 
@@ -107,7 +107,7 @@ describe('ConnectionImpl', () => {
 
     test('updates auth when called outside terminal state', async () => {
       isInTerminalStateMock.mockReturnValue(false);
-      const connection = new ConnectionImpl(manager, lc, setAuthSpy);
+      const connection = new ConnectionImpl(manager, lc, setAuthSpy, vi.fn());
 
       await connection.connect({auth: 'new-token'});
 
