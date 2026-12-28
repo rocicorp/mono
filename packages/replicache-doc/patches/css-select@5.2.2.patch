@@ -1,0 +1,27 @@
+diff --git a/lib/esm/index.js b/lib/esm/index.js
+index 7d827a2..3c9994e 100644
+--- a/lib/esm/index.js
++++ b/lib/esm/index.js
+@@ -1,4 +1,7 @@
+-import * as DomUtils from "domutils";
++// domutils 4 has no isTag(); domhandler has the same function.
++import * as domutils from "domutils";
++import { isTag } from "domhandler";
++const DomUtils = { ...domutils, isTag };
+ import boolbase from "boolbase";
+ import { compile as compileRaw, compileUnsafe, compileToken, } from "./compile.js";
+ import { getNextSiblings } from "./pseudo-selectors/subselects.js";
+diff --git a/lib/index.js b/lib/index.js
+index 0dc6da0..31e1330 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -27,7 +27,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
+ };
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.aliases = exports.pseudos = exports.filters = exports.is = exports.selectOne = exports.selectAll = exports.prepareContext = exports._compileToken = exports._compileUnsafe = exports.compile = void 0;
+-var DomUtils = __importStar(require("domutils"));
++// domutils 4 has no isTag(); domhandler has the same function.
++var DomUtils = Object.assign({}, __importStar(require("domutils")), { isTag: require("domhandler").isTag });
+ var boolbase_1 = __importDefault(require("boolbase"));
+ var compile_js_1 = require("./compile.js");
+ var subselects_js_1 = require("./pseudo-selectors/subselects.js");

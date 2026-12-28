@@ -1,0 +1,14 @@
+diff --git a/dist/lib/utils/fs.js b/dist/lib/utils/fs.js
+index 956605e..892d225 100644
+--- a/dist/lib/utils/fs.js
++++ b/dist/lib/utils/fs.js
+@@ -208,7 +208,8 @@ export function glob(pattern, root, options = {}) {
+                 !shouldIncludeNodeModules) {
+                 return false;
+             }
+-            return mini.set.some((row) => mini.matchOne(childPath, row, /* partial */ true));
++            // minimatch 11 has no matchOne().
++            return mini.match(childPath.join("/"), /* partial */ true);
+         },
+         matchDirectories: options.includeDirectories,
+         followSymlinks: options.followSymlinks,

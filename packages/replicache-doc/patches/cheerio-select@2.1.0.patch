@@ -1,0 +1,29 @@
+diff --git a/lib/esm/index.js b/lib/esm/index.js
+index ea6c7f0..397775a 100644
+--- a/lib/esm/index.js
++++ b/lib/esm/index.js
+@@ -1,6 +1,9 @@
+ import { parse, SelectorType, isTraversal } from "css-what";
+ import { _compileToken as compileToken, prepareContext, } from "css-select";
+-import * as DomUtils from "domutils";
++// domutils 4 has no isTag(); domhandler has the same function.
++import * as domutils from "domutils";
++import { isTag } from "domhandler";
++const DomUtils = { ...domutils, isTag };
+ import * as boolbase from "boolbase";
+ import { getDocumentRoot, groupSelectors } from "./helpers.js";
+ import { isFilter, getLimit, } from "./positionals.js";
+diff --git a/lib/index.js b/lib/index.js
+index 9366d71..441b078 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -46,7 +46,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.select = exports.filter = exports.some = exports.is = exports.aliases = exports.pseudos = exports.filters = void 0;
+ var css_what_1 = require("css-what");
+ var css_select_1 = require("css-select");
+-var DomUtils = __importStar(require("domutils"));
++// domutils 4 has no isTag(); domhandler has the same function.
++var DomUtils = Object.assign({}, __importStar(require("domutils")), { isTag: require("domhandler").isTag });
+ var boolbase = __importStar(require("boolbase"));
+ var helpers_js_1 = require("./helpers.js");
+ var positionals_js_1 = require("./positionals.js");

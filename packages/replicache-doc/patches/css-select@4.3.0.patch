@@ -1,0 +1,14 @@
+diff --git a/lib/index.js b/lib/index.js
+index a8477be..804e731 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -24,7 +24,8 @@ var __importStar = (this && this.__importStar) || function (mod) {
+ };
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.aliases = exports.pseudos = exports.filters = exports.is = exports.selectOne = exports.selectAll = exports.prepareContext = exports._compileToken = exports._compileUnsafe = exports.compile = void 0;
+-var DomUtils = __importStar(require("domutils"));
++// domutils 4 has no isTag(); domhandler has the same function.
++var DomUtils = Object.assign({}, __importStar(require("domutils")), { isTag: require("domhandler").isTag });
+ var boolbase_1 = require("boolbase");
+ var compile_1 = require("./compile");
+ var subselects_1 = require("./pseudo-selectors/subselects");

@@ -1,10 +1,21 @@
 /* oxlint-disable no-console */
 import * as fs from 'node:fs';
 import * as http from 'node:http';
+import {registerHooks} from 'node:module';
 import * as path from 'node:path';
 import * as url from 'node:url';
-import {Application, TSConfigReader} from 'typedoc';
 import {WebSocket, WebSocketServer} from 'ws';
+
+// typedoc 0.28 needs the JavaScript API of TypeScript 6, but its `typescript`
+// peer dependency resolves to this package's TypeScript 7. The hook has to be in
+// place before typedoc loads, so typedoc can't be a static import.
+registerHooks({
+  resolve: (specifier, context, nextResolve) =>
+    specifier === 'typescript'
+      ? nextResolve('typescript-6', {...context, parentURL: import.meta.url})
+      : nextResolve(specifier, context),
+});
+const {Application, TSConfigReader} = await import('typedoc');
 
 // Get the directory name using import.meta.url
 const dirname = url.fileURLToPath(new URL('.', import.meta.url));
