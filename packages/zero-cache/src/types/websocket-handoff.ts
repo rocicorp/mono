@@ -103,6 +103,14 @@ function startReading(socket: Socket): boolean {
 }
 
 /**
+ * Ensures that a WebSocket always has an `error` listener, whether or not its
+ * owner adds one. It only logs, because ws closes the connection itself.
+ */
+function logWebSocketErrors(lc: LogContext, ws: WebSocket) {
+  ws.on('error', error => lc.debug?.('websocket error', error));
+}
+
+/**
  * Installs websocket handoff logic from either an http.Server
  * receiving requests, or a parent Worker process
  * that is handing off requests to this process.
@@ -126,6 +134,12 @@ function createWebSocketHandoffHandler<P>(
     socket: Socket,
     head: ArrayBuffer,
   ) => {
+    // The http.Server removes its own listeners from an upgraded socket.
+    socket.on('error', error => {
+      lc.warn?.('socket error during websocket handoff', error);
+      socket.destroy();
+    });
+
     let sent = false;
 
     function send({payload, sender}: HandoffSpec<P>) {
@@ -165,10 +179,7 @@ function createWebSocketHandoffHandler<P>(
         socket,
         Buffer.from(head),
         ws => {
-          ws.on('error', error => {
-            lc.warn?.('error while rejecting websocket handoff', error);
-            ws.terminate();
-          });
+          logWebSocketErrors(lc, ws);
           closeWithError(lc, ws, error, PROTOCOL_ERROR);
         },
       );
@@ -186,7 +197,10 @@ function createWebSocketHandoffHandler<P>(
         message as IncomingMessage,
         socket,
         Buffer.from(head),
-        onConnection,
+        ws => {
+          logWebSocketErrors(lc, ws);
+          onConnection(ws);
+        },
       );
     }
 
@@ -221,6 +235,12 @@ export function installWebSocketHandoff<P>(
     // handoff messages from this worker's parent.
     source.onMessageType<Handoff<P>>('handoff', (msg, socket) => {
       const {message, head} = msg;
+      // As in installWebSocketReceiver(), the socket is missing if the
+      // connection closed while it was being sent.
+      if (!socket) {
+        lc.warn?.('websocket closed during handoff');
+        return;
+      }
       handle(message, socket as Socket, head);
     });
   }
@@ -259,6 +279,7 @@ export function installWebSocketReceiver<P>(
         socket as Socket,
         Buffer.from(head),
         ws => {
+          logWebSocketErrors(lc, ws);
           // Guard against WebSocket being closed during handoff.
           // This can happen due to network issues or client disconnection
           // between the time the socket was sent and when handleUpgrade completes.
@@ -267,7 +288,10 @@ export function installWebSocketReceiver<P>(
             onAbort?.(payload);
             return;
           }
-          receive(ws, payload, message);
+          // resolve() because a void callback may return any value.
+          Promise.resolve(receive(ws, payload, message)).catch(e =>
+            closeWithError(lc, ws, e),
+          );
         },
       );
     } catch (e) {
