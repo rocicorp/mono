@@ -17,6 +17,19 @@ allowBuilds:
 # not listed under auditConfig.ignoreGhsas. Only list advisories that have no
 # fixed release to update, override or patch to, and remove them once one ships.
 
+auditConfig:
+  # html-minifier-terser <=8.0.0 (Docusaurus build-time only); 8.0.1 is not
+  # published yet. Remove once it ships and an override can reach it.
+  ignoreGhsas:
+    - GHSA-64vc-xmc6-68xc
+    - GHSA-8hjf-fpv2-qp3w
+    - GHSA-8qm5-hj8f-2jcg
+    - GHSA-fqqw-8w82-9whr
+    - GHSA-rhj3-8v7v-9x9v
+    - GHSA-w94h-pxwq-2r67
+    - GHSA-xj2w-hgmw-33h3
+    - GHSA-xwg2-h89f-j6f4
+
 minimumReleaseAgeExclude:
   - 'ws@8.23.4'
   - '@rocicorp/lock@2.0.2'
@@ -79,7 +92,7 @@ overrides:
   # @expo/fingerprint and @tantaman/api-extractor only use APIs that are
   # unchanged in minimatch 11. typedoc also calls matchOne(), which 11 drops;
   # patchedDependencies replaces that call.
-  minimatch@>=7.0.0 <11.0.10: ^11.0.10
+  minimatch@>=7.0.0 <11.0.25: ^11.0.25
   mysql2@<3.24.7: ^3.24.7
   nanoid@<3.3.18: ^3.3.18
   node-forge@<1.5.0: ^1.5.0
