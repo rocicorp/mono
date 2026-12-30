@@ -1,5 +1,6 @@
 import type {LogContext} from '@rocicorp/logger';
 import type {PendingQuery, Row} from 'postgres';
+import {assert} from '../../../../../shared/src/asserts.ts';
 import {
   runSchemaMigrations,
   type IncrementalMigrationMap,
@@ -8,6 +9,42 @@ import {
 import type {PostgresDB} from '../../../types/pg.ts';
 import {cvrSchema, type ShardID} from '../../../types/shards.ts';
 import {createRowsVersionTable, setupCVRTables} from './cvr.ts';
+
+// How long dropInvalidIndex() may wait for an exclusive lock on the table,
+// during which it blocks other reads and writes of it.
+const DROP_INDEX_LOCK_TIMEOUT = '5s';
+
+/**
+ * Drops an invalid index, which no query uses.
+ *
+ * DROP INDEX CONCURRENTLY fails on a database with the DDL event triggers of
+ * an upstream shard set up by a zero-cache before 1.14.0 (change-source v45),
+ * until the change-source upgrades them. A plain DROP INDEX is used instead
+ * then. It takes an exclusive lock on the table, but only briefly, as the
+ * index is not used, and gives up after DROP_INDEX_LOCK_TIMEOUT (failing the
+ * migration, which is retried).
+ */
+async function dropInvalidIndex(
+  lc: LogContext,
+  sql: PostgresDB,
+  schema: string,
+  index: string,
+) {
+  try {
+    await sql`DROP INDEX CONCURRENTLY ${sql(schema)}.${sql(index)}`.simple();
+  } catch (e) {
+    lc.warn?.(
+      `DROP INDEX CONCURRENTLY of ${index} failed. Dropping it with a lock.`,
+      e,
+    );
+    await sql.unsafe(`SET lock_timeout = '${DROP_INDEX_LOCK_TIMEOUT}'`);
+    try {
+      await sql`DROP INDEX ${sql(schema)}.${sql(index)}`;
+    } finally {
+      await sql`RESET lock_timeout`;
+    }
+  }
+}
 
 export async function initViewSyncerSchema(
   log: LogContext,
@@ -231,6 +268,80 @@ export async function initViewSyncerSchema(
     },
   };
 
+  const migratedV19ToV20: Migration = {
+    migrateSchemaConcurrently: async (lc, sql) => {
+      const isValid = async (index: string) => {
+        const result = await sql<{valid: boolean}[]>`
+          SELECT i.indisvalid AS valid FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = ${schema} AND c.relname = ${index}`;
+        return result.length ? result[0].valid : undefined;
+      };
+
+      // Catchup patches read the changes of one client group, with
+      // "clientGroupID" = $1 AND "patchVersion" > $2 AND "patchVersion" <= $3.
+      // Indexes on "patchVersion" alone made them read the changes of every
+      // client group in the range.
+      for (const [table, index] of [
+        ['rows', 'row_client_group_patch_version'],
+        ['queries', 'queries_client_group_patch_version'],
+        ['desires', 'desires_client_group_patch_version'],
+      ]) {
+        const valid = await isValid(index);
+        if (valid === false) {
+          // An interrupted concurrent build (e.g. of an earlier attempt, or of
+          // an index created by hand) leaves an invalid index behind, which
+          // CREATE INDEX CONCURRENTLY IF NOT EXISTS would skip over.
+          lc.info?.(`Dropping invalid index ${index}`);
+          await dropInvalidIndex(lc, sql, schema, index);
+        }
+        if (valid !== true) {
+          lc.info?.(`Creating index ${index}`);
+          await sql`
+            CREATE INDEX CONCURRENTLY IF NOT EXISTS ${sql(index)}
+              ON ${sql(schema)}.${sql(table)} ("clientGroupID", "patchVersion")`.simple();
+        }
+        assert(
+          await isValid(index),
+          `Index ${index} is not valid after it was created`,
+        );
+      }
+
+      // Indexes that no query needs, but that every update of their (non-HOT
+      // updated) tables pays for:
+      // - The "patchVersion" indexes, superseded by the ones above.
+      // - row_ref_counts, a GIN index on rows."refCounts", which no query
+      //   uses to its advantage: the catchup filter on "refCounts" is a
+      //   negation, and the inspector's row count reads the rows of one
+      //   client group by its primary key.
+      // - desires_inactivated_at, on a deprecated column that no query
+      //   filters on.
+      //
+      // Dropping them is best effort, as they are harmless other than the cost
+      // of maintaining them: DROP INDEX CONCURRENTLY fails if the database has
+      // the DDL event triggers of an upstream shard set up by a version of
+      // zero-cache that emits a ddlStart for DROP INDEX.
+      for (const index of [
+        'row_patch_version',
+        'queries_patch_version',
+        'desires_patch_version',
+        'row_ref_counts',
+        'desires_inactivated_at',
+      ]) {
+        try {
+          await sql`
+            DROP INDEX CONCURRENTLY IF EXISTS ${sql(schema)}.${sql(index)}`.simple();
+        } catch (e) {
+          lc.warn?.(
+            `Could not drop unneeded index ${index}. It can be dropped manually.`,
+            e,
+          );
+        }
+      }
+    },
+  };
+
   const schemaVersionMigrationMap: IncrementalMigrationMap = {
     2: migrateV1toV2,
     3: migrateV2ToV3,
@@ -276,6 +387,13 @@ export async function initViewSyncerSchema(
     // zero-cache 0.22 to 0.24 created the column without a default, unlike
     // one upgraded through V13 or set up later.
     19: migratedV18ToV19,
+    // V20 replaces the "patchVersion" indexes of rows, queries, and desires
+    // with ones on ("clientGroupID", "patchVersion"), which catchup patches
+    // use to read the changes of one client group rather than those of all of
+    // them, and drops the unused rows."refCounts" and desires."inactivatedAt"
+    // indexes. Indexes are built and dropped concurrently so as not to block
+    // CVR flushes.
+    20: migratedV19ToV20,
   };
 
   await runSchemaMigrations(

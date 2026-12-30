@@ -501,43 +501,56 @@ export function inactivityTimeoutSocket(
   };
 }
 
+type PgClientOptions = postgres.Options<{
+  bigint: PostgresType<bigint>;
+  json: PostgresType<JSONValue>;
+}> & {
+  /**
+   * How to detect a dead ("half-open") connection:
+   *  - `'inactivity-timeout'` (default): reset the socket after
+   *    {@link SOCKET_INACTIVITY_TIMEOUT_MS} of no read/write activity. Catches
+   *    proxy-level half-opens, but false-positives on connections that are
+   *    legitimately idle for long stretches.
+   *  - `'keepalive'`: disable the inactivity watchdog and rely on OS TCP
+   *    keepalive probes instead. Use for connections that are expected to sit
+   *    idle under back-pressure (e.g. the backfill COPY stream), where the
+   *    watchdog would reset a perfectly healthy connection.
+   */
+  liveness?: 'inactivity-timeout' | 'keepalive';
+  /**
+   * What the connection is for. Each connection attempt is counted in
+   * `zero.db.connection_attempts` under this role (with Zero's
+   * postgres.js patch), as are connections that copy this client's options
+   * (e.g. replication sessions).
+   */
+  role?: DbRole;
+  /**
+   * Probe this pool's health periodically (see startDbHealthProbes()). Set
+   * on one long-lived pool per role. Requires `role`.
+   */
+  healthProbe?: boolean;
+};
+
+// The arguments that clients were created with by pgClient(), for
+// keepaliveClient().
+const clientArgs = new WeakMap<PostgresDB, Parameters<typeof pgClient>>();
+
 export function pgClient(
   lc: LogContext,
   connectionURI: string,
   // A descriptive name for the code that is making the connection, so that we
   // can debug things like deadlocks.
   applicationName: string,
-  options?: postgres.Options<{
-    bigint: PostgresType<bigint>;
-    json: PostgresType<JSONValue>;
-  }> & {
-    /**
-     * How to detect a dead ("half-open") connection:
-     *  - `'inactivity-timeout'` (default): reset the socket after
-     *    {@link SOCKET_INACTIVITY_TIMEOUT_MS} of no read/write activity. Catches
-     *    proxy-level half-opens, but false-positives on connections that are
-     *    legitimately idle for long stretches.
-     *  - `'keepalive'`: disable the inactivity watchdog and rely on OS TCP
-     *    keepalive probes instead. Use for connections that are expected to sit
-     *    idle under back-pressure (e.g. the backfill COPY stream), where the
-     *    watchdog would reset a perfectly healthy connection.
-     */
-    liveness?: 'inactivity-timeout' | 'keepalive';
-    /**
-     * What the connection is for. Each connection attempt is counted in
-     * `zero.db.connection_attempts` under this role (with Zero's
-     * postgres.js patch), as are connections that copy this client's options
-     * (e.g. replication sessions).
-     */
-    role?: DbRole;
-    /**
-     * Probe this pool's health periodically (see startDbHealthProbes()). Set
-     * on one long-lived pool per role. Requires `role`.
-     */
-    healthProbe?: boolean;
-  },
+  options?: PgClientOptions,
   opts?: TypeOptions,
 ): PostgresDB {
+  const args: Parameters<typeof pgClient> = [
+    lc,
+    connectionURI,
+    applicationName,
+    options,
+    opts,
+  ];
   applicationName = `zero-${applicationName}`;
 
   // Postgres carries row values in the `detail`, `hint`, `where` and
@@ -625,7 +638,35 @@ export function pgClient(
   if (role && healthProbe) {
     registerDbHealthProbe(role, db);
   }
+  clientArgs.set(db, args);
   return db;
+}
+
+/**
+ * Creates a single-connection client with the connection settings of `db`,
+ * for statements that send nothing for longer than the socket inactivity
+ * timeout, e.g. `CREATE INDEX CONCURRENTLY`. It uses TCP keepalive rather than
+ * the inactivity watchdog (see `liveness`), and is not health probed. The
+ * caller must end() it.
+ *
+ * Returns `undefined` if `db` was not created by {@link pgClient}.
+ */
+export function keepaliveClient(
+  db: PostgresDB,
+  applicationName: string,
+): PostgresDB | undefined {
+  const args = clientArgs.get(db);
+  if (!args) {
+    return undefined;
+  }
+  const [lc, connectionURI, dbAppName, options, opts] = args;
+  return pgClient(
+    lc,
+    connectionURI,
+    `${dbAppName}-${applicationName}`,
+    {...options, max: 1, liveness: 'keepalive', healthProbe: false},
+    opts,
+  );
 }
 
 export async function connectPgClient(

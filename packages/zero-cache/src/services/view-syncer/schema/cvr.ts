@@ -152,9 +152,10 @@ CREATE TABLE ${schema(shard)}.queries (
     ON DELETE CASCADE
 );
 
--- For catchup patches.
-CREATE INDEX queries_patch_version 
-  ON ${schema(shard)}.queries ("patchVersion" NULLS FIRST);
+-- For catchup patches, which read the queries of one client group whose
+-- "patchVersion" falls in a range.
+CREATE INDEX queries_client_group_patch_version
+  ON ${schema(shard)}.queries ("clientGroupID", "patchVersion");
 `;
 }
 
@@ -197,12 +198,10 @@ CREATE TABLE ${schema(shard)}.desires (
     ON DELETE CASCADE
 );
 
--- For catchup patches.
-CREATE INDEX desires_patch_version
-  ON ${schema(shard)}.desires ("patchVersion");
-
-CREATE INDEX desires_inactivated_at
-  ON ${schema(shard)}.desires ("inactivatedAt");
+-- For catchup patches, which read the desires of one client group whose
+-- "patchVersion" falls in a range.
+CREATE INDEX desires_client_group_patch_version
+  ON ${schema(shard)}.desires ("clientGroupID", "patchVersion");
 `;
 }
 
@@ -337,14 +336,10 @@ CREATE TABLE ${schema(shard)}.rows (
     ON DELETE CASCADE
 );
 
--- For catchup patches.
-CREATE INDEX row_patch_version 
-  ON ${schema(shard)}.rows ("patchVersion");
-
--- For listing rows returned by one or more query hashes. e.g.
--- SELECT * FROM cvr_shard.rows WHERE "refCounts" ?| array[...queryHashes...];
-CREATE INDEX row_ref_counts ON ${schema(shard)}.rows 
-  USING GIN ("refCounts");
+-- For catchup patches, which read the rows of one client group whose
+-- "patchVersion" falls in a range.
+CREATE INDEX row_client_group_patch_version
+  ON ${schema(shard)}.rows ("clientGroupID", "patchVersion");
 `;
 }
 
