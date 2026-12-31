@@ -10,36 +10,40 @@ import type {PostgresDB} from '../../../types/pg.ts';
 import {cvrSchema, type ShardID} from '../../../types/shards.ts';
 import {createRowsVersionTable, setupCVRTables} from './cvr.ts';
 
-// How long dropInvalidIndex() may wait for an exclusive lock on the table,
-// during which it blocks other reads and writes of it.
+// How long dropIndex() may wait for an exclusive lock on the table, during
+// which it blocks other reads and writes of it.
 const DROP_INDEX_LOCK_TIMEOUT = '5s';
 
 /**
- * Drops an invalid index, which no query uses.
+ * Drops an index, if it exists, without blocking reads and writes of its
+ * table if possible.
  *
- * DROP INDEX CONCURRENTLY fails on a database with the DDL event triggers of
- * an upstream shard set up by a zero-cache before 1.14.0 (change-source v45),
- * until the change-source upgrades them. A plain DROP INDEX is used instead
- * then. It takes an exclusive lock on the table, but only briefly, as the
- * index is not used, and gives up after DROP_INDEX_LOCK_TIMEOUT (failing the
- * migration, which is retried).
+ * DROP INDEX CONCURRENTLY fails if a ddl_command_start event trigger in the
+ * database assigns an xid before it runs, as the upstream DDL triggers of a
+ * shard set up by a zero-cache before 1.14.0 (change-source v45) do. They
+ * remain in the database until a current zero-cache serves that shard (they
+ * may be of an earlier app ID, or of a zero-cache run on an older version
+ * against the same database). A plain DROP INDEX is used instead then. It
+ * takes an exclusive lock on the table, but only briefly, and gives up after
+ * DROP_INDEX_LOCK_TIMEOUT, failing with a lock timeout.
  */
-async function dropInvalidIndex(
+async function dropIndex(
   lc: LogContext,
   sql: PostgresDB,
   schema: string,
   index: string,
 ) {
   try {
-    await sql`DROP INDEX CONCURRENTLY ${sql(schema)}.${sql(index)}`.simple();
+    await sql`
+      DROP INDEX CONCURRENTLY IF EXISTS ${sql(schema)}.${sql(index)}`.simple();
   } catch (e) {
-    lc.warn?.(
+    lc.info?.(
       `DROP INDEX CONCURRENTLY of ${index} failed. Dropping it with a lock.`,
       e,
     );
     await sql.unsafe(`SET lock_timeout = '${DROP_INDEX_LOCK_TIMEOUT}'`);
     try {
-      await sql`DROP INDEX ${sql(schema)}.${sql(index)}`;
+      await sql`DROP INDEX IF EXISTS ${sql(schema)}.${sql(index)}`;
     } finally {
       await sql`RESET lock_timeout`;
     }
@@ -293,8 +297,9 @@ export async function initViewSyncerSchema(
           // An interrupted concurrent build (e.g. of an earlier attempt, or of
           // an index created by hand) leaves an invalid index behind, which
           // CREATE INDEX CONCURRENTLY IF NOT EXISTS would skip over.
+          // If it cannot be dropped, the migration fails, and is retried.
           lc.info?.(`Dropping invalid index ${index}`);
-          await dropInvalidIndex(lc, sql, schema, index);
+          await dropIndex(lc, sql, schema, index);
         }
         if (valid !== true) {
           lc.info?.(`Creating index ${index}`);
@@ -307,10 +312,14 @@ export async function initViewSyncerSchema(
           `Index ${index} is not valid after it was created`,
         );
       }
+    },
+  };
 
+  const migratedV20ToV21: Migration = {
+    migrateSchemaConcurrently: async (lc, sql) => {
       // Indexes that no query needs, but that every update of their (non-HOT
       // updated) tables pays for:
-      // - The "patchVersion" indexes, superseded by the ones above.
+      // - The "patchVersion" indexes, superseded by the ones of v20.
       // - row_ref_counts, a GIN index on rows."refCounts", which no query
       //   uses to its advantage: the catchup filter on "refCounts" is a
       //   negation, and the inspector's row count reads the rows of one
@@ -319,9 +328,7 @@ export async function initViewSyncerSchema(
       //   filters on.
       //
       // Dropping them is best effort, as they are harmless other than the cost
-      // of maintaining them: DROP INDEX CONCURRENTLY fails if the database has
-      // the DDL event triggers of an upstream shard set up by a version of
-      // zero-cache that emits a ddlStart for DROP INDEX.
+      // of maintaining them, so that a lock timeout does not fail startup.
       for (const index of [
         'row_patch_version',
         'queries_patch_version',
@@ -330,8 +337,7 @@ export async function initViewSyncerSchema(
         'desires_inactivated_at',
       ]) {
         try {
-          await sql`
-            DROP INDEX CONCURRENTLY IF EXISTS ${sql(schema)}.${sql(index)}`.simple();
+          await dropIndex(lc, sql, schema, index);
         } catch (e) {
           lc.warn?.(
             `Could not drop unneeded index ${index}. It can be dropped manually.`,
@@ -387,13 +393,17 @@ export async function initViewSyncerSchema(
     // zero-cache 0.22 to 0.24 created the column without a default, unlike
     // one upgraded through V13 or set up later.
     19: migratedV18ToV19,
-    // V20 replaces the "patchVersion" indexes of rows, queries, and desires
-    // with ones on ("clientGroupID", "patchVersion"), which catchup patches
-    // use to read the changes of one client group rather than those of all of
-    // them, and drops the unused rows."refCounts" and desires."inactivatedAt"
-    // indexes. Indexes are built and dropped concurrently so as not to block
-    // CVR flushes.
+    // V20 adds indexes on ("clientGroupID", "patchVersion") to rows, queries,
+    // and desires, which catchup patches use to read the changes of one
+    // client group rather than those of all of them. They are built
+    // concurrently so as not to block CVR flushes.
     20: migratedV19ToV20,
+    // V21 drops the "patchVersion" indexes superseded by those of v20, and
+    // the unused rows."refCounts" and desires."inactivatedAt" indexes. (The
+    // zero-cache that introduced v20 dropped them in v20, without a fallback
+    // for DROP INDEX CONCURRENTLY failing, so v21 retries for the CVRs where
+    // it did.)
+    21: migratedV20ToV21,
   };
 
   await runSchemaMigrations(
