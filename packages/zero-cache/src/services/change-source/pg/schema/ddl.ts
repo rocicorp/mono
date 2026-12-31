@@ -1,7 +1,10 @@
 import {randomBytes} from 'node:crypto';
+import type {LogContext} from '@rocicorp/logger';
 import {literal as lit} from 'pg-format';
 import {assert} from '../../../../../../shared/src/asserts.ts';
+import {stringify} from '../../../../../../shared/src/bigint-json.ts';
 import * as v from '../../../../../../shared/src/valita.ts';
+import type {PostgresTransaction} from '../../../../types/pg.ts';
 import {upstreamSchema, type ShardConfig} from '../../../../types/shards.ts';
 import {id} from '../../../../types/sql.ts';
 import {publishedSchema, publishedSchemaQuery} from './published.ts';
@@ -157,6 +160,45 @@ function append(shardNum: number) {
 const DDL_SERIALIZATION_LOCK = 0x3c6b8468f1bac0b0n;
 
 /**
+ * Creates, or upgrades, the table in which the functions below store the schema
+ * that they last reported.
+ *
+ * These statements fire the event triggers that are already installed, so they
+ * run before the functions are replaced. The triggers then report whatever they
+ * had yet to report in the format of the stored schema, and a change to that
+ * format is not itself reported as a schema change.
+ */
+export function createPublishedSchemaTableStatements(shard: ShardConfig) {
+  const schema = id(upstreamSchema(shard));
+  return /*sql*/ `
+CREATE SCHEMA IF NOT EXISTS ${schema};
+
+-- Serialize with DDL statements (see emit_ddl_start) so that the WAL
+-- position recorded in "secretLsn" (see createEventFunctionStatements) is past
+-- every event emitted by the previous version of update_schemas().
+SELECT pg_advisory_xact_lock(${DDL_SERIALIZATION_LOCK});
+
+-- Stores the most recent published schema, and the secret that the
+-- functions below include in every ddl event. The zero-cache only applies
+-- events that carry the secret, so that a ddl event must come from these
+-- functions (which run as the role executing the DDL, with access to this
+-- table) rather than from any session that can call pg_logical_emit_message().
+--
+-- "secretLsn" is the WAL position at which the secret was installed. Events
+-- emitted before it, by a version of update_schemas() that predates the
+-- secret, are accepted without one.
+CREATE TABLE IF NOT EXISTS ${schema}."publishedSchema" (
+  current JSON,
+  "secret" TEXT,
+  "secretLsn" TEXT,
+  exists BOOL PRIMARY KEY DEFAULT true CHECK (exists)
+);
+ALTER TABLE ${schema}."publishedSchema" ADD COLUMN IF NOT EXISTS "secret" TEXT;
+ALTER TABLE ${schema}."publishedSchema" ADD COLUMN IF NOT EXISTS "secretLsn" TEXT;
+`;
+}
+
+/**
  * Event trigger functions contain the core logic that are invoked by triggers.
  *
  * Note that although many of these functions can theoretically be parameterized and
@@ -175,19 +217,31 @@ const DDL_SERIALIZATION_LOCK = 0x3c6b8468f1bac0b0n;
  */
 export function createEventFunctionStatements(
   shard: ShardConfig,
-  includePartialIndexes = true,
+  secret = newDdlEventSecret(),
+) {
+  return (
+    createPublishedSchemaTableStatements(shard) +
+    installEventFunctionStatements(shard, secret)
+  );
+}
+
+/**
+ * Installs or replaces the event trigger functions, refreshes the stored
+ * `"publishedSchema"` row, and ensures the event secret is set.
+ *
+ * Unlike {@link createEventFunctionStatements}, this does not execute the
+ * table DDL or acquire the DDL serialization lock in
+ * {@link createPublishedSchemaTableStatements}, so callers must have already
+ * run those statements in the same transaction (avoiding firing installed
+ * event triggers a second time).
+ */
+export function installEventFunctionStatements(
+  shard: ShardConfig,
   secret = newDdlEventSecret(),
 ) {
   const {appID, shardNum, publications} = shard;
   const schema = id(upstreamSchema(shard)); // e.g. "{APP_ID}_{SHARD_ID}"
   return /*sql*/ `
-CREATE SCHEMA IF NOT EXISTS ${schema};
-
--- Serialize with DDL statements (see emit_ddl_start) so that the WAL
--- position recorded in "secretLsn" below is past every event emitted by the
--- previous version of update_schemas().
-SELECT pg_advisory_xact_lock(${DDL_SERIALIZATION_LOCK});
-
 CREATE OR REPLACE FUNCTION ${schema}.get_trigger_context()
 RETURNS record AS $$
 DECLARE
@@ -216,28 +270,12 @@ CREATE FUNCTION ${schema}.schema_specs()
 RETURNS JSON 
 STABLE
 AS $$
-  ${publishedSchemaQuery(publications, includePartialIndexes)}
+  ${publishedSchemaQuery(publications)}
 $$ LANGUAGE sql;
 
 
--- Stores the most recent published schema, and the secret that the
--- functions below include in every ddl event. The zero-cache only applies
--- events that carry the secret, so that a ddl event must come from these
--- functions (which run as the role executing the DDL, with access to this
--- table) rather than from any session that can call pg_logical_emit_message().
---
--- "secretLsn" is the WAL position at which the secret was installed. Events
--- emitted before it, by a version of update_schemas() that predates the
--- secret, are accepted without one.
-CREATE TABLE IF NOT EXISTS ${schema}."publishedSchema" (
-  current JSON,
-  "secret" TEXT,
-  "secretLsn" TEXT,
-  exists BOOL PRIMARY KEY DEFAULT true CHECK (exists)
-);
-ALTER TABLE ${schema}."publishedSchema" ADD COLUMN IF NOT EXISTS "secret" TEXT;
-ALTER TABLE ${schema}."publishedSchema" ADD COLUMN IF NOT EXISTS "secretLsn" TEXT;
-
+-- Stores the schema in the current format. This fires no event triggers, so a
+-- change of format is not reported.
 INSERT INTO ${schema}."publishedSchema" (current) VALUES (${schema}.schema_specs())
   ON CONFLICT (exists) DO 
   UPDATE SET current = excluded.current;
@@ -473,6 +511,152 @@ UPDATE ${schema}."publishedSchema"
 
 function newDdlEventSecret() {
   return randomBytes(32).toString('hex');
+}
+
+// The parts of a stored schema that `replicateNewPartialIndexes()` reads.
+type StoredSchema = {
+  tables: {schema: string; name: string; columns: Record<string, unknown>}[];
+  indexes: {
+    schema: string;
+    tableName: string;
+    name: string;
+    predicateSQL?: string | null | undefined;
+  }[];
+};
+
+/**
+ * Returns the schema that the shard's functions last reported, or `undefined`
+ * if they have not reported one.
+ */
+export async function getReportedSchema(
+  tx: PostgresTransaction,
+  shard: ShardConfig,
+): Promise<StoredSchema | undefined> {
+  const schema = upstreamSchema(shard);
+  const [row] = await tx<{current: StoredSchema | null}[]>`
+    SELECT current FROM ${tx(schema)}."publishedSchema"`;
+  return row?.current ?? undefined;
+}
+
+/**
+ * Partial indexes were left out of the stored schema unless the (since removed)
+ * `pgPartialIndexTriggers` option was set. A replica of such a shard has those
+ * that existed at its initial sync, lacks those created since, and cannot be
+ * told to create an index that it has. So this emits a drop and then a create
+ * for each partial index that is new to the stored schema, which leaves every
+ * replica with it.
+ *
+ * Call this after the functions are installed, with the schema that was
+ * reported before.
+ */
+export async function replicateNewPartialIndexes(
+  lc: LogContext,
+  tx: PostgresTransaction,
+  shard: ShardConfig,
+  reported: StoredSchema,
+) {
+  if (!Array.isArray(reported.tables) || !Array.isArray(reported.indexes)) {
+    return;
+  }
+  const schema = upstreamSchema(shard);
+  const [{current, secret}] = await tx<
+    {current: StoredSchema; secret: string}[]
+  >`SELECT current, "secret" FROM ${tx(schema)}."publishedSchema"`;
+
+  if (!current.indexes.some(index => typeof index.predicateSQL === 'string')) {
+    return;
+  }
+
+  type Index = StoredSchema['indexes'][number];
+  type Table = StoredSchema['tables'][number];
+  const key = (s: string, n: string) => JSON.stringify([s, n]);
+
+  const reportedTables = new Map(
+    reported.tables.map(t => [key(t.schema, t.name), t]),
+  );
+  const currentTables = new Map(
+    current.tables.map(t => [key(t.schema, t.name), t]),
+  );
+  const reportedPartialIndexes = new Set(
+    reported.indexes
+      .filter(i => typeof i.predicateSQL === 'string')
+      .map(i => key(i.schema, i.name)),
+  );
+  const supportedPartialIndexes = new Set(
+    v
+      .parse(current, publishedSchema)
+      .indexes.filter(i => i.predicate !== undefined)
+      .map(i => key(i.schema, i.name)),
+  );
+
+  const added = new Set<Index>();
+  for (const index of current.indexes) {
+    if (typeof index.predicateSQL !== 'string') {
+      continue;
+    }
+    const idxKey = key(index.schema, index.name);
+    if (
+      reportedPartialIndexes.has(idxKey) ||
+      !supportedPartialIndexes.has(idxKey)
+    ) {
+      continue;
+    }
+    // A replica knows nothing of a table or column that was never reported
+    // (which happens without event triggers), and would fail to index it.
+    const tblKey = key(index.schema, index.tableName);
+    const prevTable = reportedTables.get(tblKey);
+    const nowTable = currentTables.get(tblKey);
+    if (
+      prevTable &&
+      nowTable &&
+      Object.keys(nowTable.columns).every(col =>
+        Object.hasOwn(prevTable.columns, col),
+      )
+    ) {
+      added.add(index);
+    }
+  }
+  if (added.size === 0) {
+    return;
+  }
+
+  // Carry all reported tables and their indexes so the change-source validates
+  // the full replica namespace (e.g. case-colliding index names on other
+  // tables) and has every index needed to choose replica identities.
+  const tables: Table[] = [];
+  const includedTableKeys = new Set<string>();
+  for (const table of current.tables) {
+    const tblKey = key(table.schema, table.name);
+    if (reportedTables.has(tblKey)) {
+      tables.push(table);
+      includedTableKeys.add(tblKey);
+    }
+  }
+  const all = current.indexes.filter(index =>
+    includedTableKeys.has(key(index.schema, index.tableName)),
+  );
+  const rest = all.filter(index => !added.has(index));
+
+  const prefix = `${shard.appID}/${shard.shardNum}/ddl`;
+  for (const [before, after] of [
+    [all, rest], // drop-index
+    [rest, all], // create-index
+  ]) {
+    const event = stringify({
+      type: 'schemaSnapshot',
+      version: PROTOCOL_VERSION,
+      previousSchema: {tables, indexes: before},
+      schema: {tables, indexes: after},
+      event: {tag: 'MANUAL'},
+      context: {query: 'upgrade of the DDL event functions'},
+      secret,
+    });
+    await tx`
+      SELECT pg_logical_emit_message(true, ${prefix}::text, ${event}::text)`;
+  }
+  lc.info?.(
+    `Replicating partial indexes: ${Array.from(added, i => i.name).join(', ')}`,
+  );
 }
 
 // Exported for testing.

@@ -15,8 +15,11 @@ import type {AppID, ShardConfig, ShardID} from '../../../../types/shards.ts';
 import {appSchema, check, upstreamSchema} from '../../../../types/shards.ts';
 import {id} from '../../../../types/sql.ts';
 import {
-  createEventFunctionStatements,
   createEventTriggerStatements,
+  createPublishedSchemaTableStatements,
+  getReportedSchema,
+  installEventFunctionStatements,
+  replicateNewPartialIndexes,
 } from './ddl.ts';
 import {
   getPublicationInfo,
@@ -614,7 +617,6 @@ export async function setupTablesAndReplication(
   lc: LogContext,
   sql: PostgresTransaction,
   requested: ShardConfig,
-  includePartialIndexes = true,
 ) {
   const {publications} = requested;
   // Validate requested publications.
@@ -670,14 +672,13 @@ export async function setupTablesAndReplication(
   const pubs = await getPublicationInfo(sql, allPublications);
   await replicaIdentitiesForTablesWithoutPrimaryKeys(pubs)?.apply(lc, sql);
 
-  await setupTriggers(lc, sql, shard, includePartialIndexes);
+  await setupTriggers(lc, sql, shard);
 }
 
 export async function setupTriggers(
   lc: LogContext,
   tx: PostgresTransaction,
   shard: ShardConfig,
-  includePartialIndexes = true,
 ) {
   const schema = upstreamSchema(shard);
   const [{ddlDetection}] = await tx<InternalShardConfig[]> /*sql*/ `
@@ -687,7 +688,32 @@ export async function setupTriggers(
   // event triggers are not supported/allowed by the db provider.
   // This allows users to manually invoke the update_schemas() function
   // as a workaround.
-  await tx.unsafe(createEventFunctionStatements(shard, includePartialIndexes));
+  // Run on their own first, so that the reported schema is read after the
+  // installed triggers have added anything they had yet to report.
+  await tx.unsafe(createPublishedSchemaTableStatements(shard));
+  const reported = await getReportedSchema(tx, shard);
+  await tx.unsafe(installEventFunctionStatements(shard));
+  if (reported) {
+    try {
+      await tx.savepoint(sub =>
+        replicateNewPartialIndexes(lc, sub, shard, reported),
+      );
+    } catch (e) {
+      if (
+        ddlDetection ||
+        !(
+          e instanceof postgres.PostgresError &&
+          e.code === PG_INSUFFICIENT_PRIVILEGE
+        )
+      ) {
+        throw e;
+      }
+      lc.warn?.(
+        `Unable to emit partial index replication events due to insufficient ` +
+          `privileges: "${e.hint ?? e.message}". Proceeding in degraded mode.`,
+      );
+    }
+  }
   try {
     await tx.savepoint(sub => sub.unsafe(triggerSetup(shard)));
   } catch (e) {

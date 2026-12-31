@@ -24,7 +24,8 @@ import {
 /**
  * The rollback limit once `replicas."epoch"` is TEXT: servers before v1.13
  * (at most v33) fail to parse a TEXT epoch, whereas every v1.13 server (v40
- * with the partial-index triggers off, v41 with them on) reads either type.
+ * with its `pgPartialIndexTriggers` option off, v41 with it on) reads either
+ * type.
  */
 const EPOCH_TEXT_MIN_SAFE_VERSION = 40;
 
@@ -35,11 +36,9 @@ export async function ensureShardSchema(
   lc: LogContext,
   db: PostgresDB,
   shard: ShardConfig,
-  installPartialIndexTriggers = true,
 ): Promise<void> {
   const initialSetup: Migration = {
-    migrateSchema: (lc, tx) =>
-      setupTablesAndReplication(lc, tx, shard, installPartialIndexTriggers),
+    migrateSchema: (lc, tx) => setupTablesAndReplication(lc, tx, shard),
     // A new shard skips the incremental migrations, but is created with the
     // TEXT epoch of v43.
     minSafeVersion: EPOCH_TEXT_MIN_SAFE_VERSION,
@@ -53,14 +52,11 @@ export async function ensureShardSchema(
     // The incremental migration of any existing replicas will be replaced by
     // the incoming replica being synced, so the replicaVersion here is
     // unnecessary.
-    getIncrementalMigrations(shard, installPartialIndexTriggers),
+    getIncrementalMigrations(shard),
   );
 }
 
-function getIncrementalMigrations(
-  shard: ShardConfig,
-  installPartialIndexTriggers: boolean,
-): IncrementalMigrationMap {
+function getIncrementalMigrations(shard: ShardConfig): IncrementalMigrationMap {
   const shardConfigTable = `${upstreamSchema(shard)}.shardConfig`;
 
   return {
@@ -366,12 +362,7 @@ function getIncrementalMigrations(
       migrateSchema: async (lc, sql) => {
         const [{publications}] = await sql<{publications: string[]}[]>`
           SELECT publications FROM ${sql(shardConfigTable)}`;
-        await setupTriggers(
-          lc,
-          sql,
-          {...shard, publications},
-          installPartialIndexTriggers,
-        );
+        await setupTriggers(lc, sql, {...shard, publications});
         lc.info?.(`Upgraded DDL event triggers`);
         // After the triggers, so that the events of these ALTER TABLEs
         // describe the tables as the upgraded functions do.
@@ -402,7 +393,7 @@ function getIncrementalMigrations(
     // - (v41) to look up published indexes from their tables, and to find the
     //   types that the replica stores with less precision once rather than
     //   for every indexed column. This is faster on databases with many
-    //   indexes. The schema they report is unchanged.
+    //   indexes.
     // - to emit no ddlStart for DROP INDEX, which made DROP INDEX
     //   CONCURRENTLY fail with "must be first action in transaction", and to
     //   report the changes of the concurrent index commands, which release
@@ -412,57 +403,28 @@ function getIncrementalMigrations(
     //   whose concurrent build failed) from the published schema, and to
     //   fire for ALTER INDEX (e.g. ATTACH PARTITION, which validates an
     //   index created ON ONLY a partitioned table, and RENAME).
-    //
-    // (It was v41. It is numbered above v42 and v44, the versions of the
-    // conditional upgrade below in the previous release and on main before
-    // it, so that it runs for shards at any of these versions, whatever
-    // installPartialIndexTriggers is now. Re-running it is harmless as
-    // setupTriggers() is idempotent.)
-    45: {
+    // Superseded by v46.
+
+    // v46: Upgrade the DDL event triggers to include the v45 fixes and partial
+    // indexes in schema snapshots, for the shards on which the
+    // `pgPartialIndexTriggers` option was off. setupTriggers() replicates the
+    // indexes that are new to the snapshot.
+    46: {
       migrateSchema: async (lc, sql) => {
         const [{publications}] = await sql<{publications: string[]}[]>`
           SELECT publications FROM ${sql(shardConfigTable)}`;
-        await setupTriggers(
-          lc,
-          sql,
-          {...shard, publications},
-          installPartialIndexTriggers,
-        );
+        await setupTriggers(lc, sql, {...shard, publications});
         lc.info?.(`Upgraded DDL event triggers`);
       },
     },
-
-    // Note: While this is conditional, it always has to be bumped to the last
-    // version. (It was v29, v31, v33, v35, v37, v38, v39, v40, v41, v42 and
-    // v44, and is re-run for shards at those versions when it is bumped, which
-    // is harmless as setupTriggers() is idempotent.)
-    ...(installPartialIndexTriggers
-      ? {
-          // v46: Upgrade the DDL event triggers to include partial indexes in
-          // schema snapshots. Note that setupTriggers() also refreshes the
-          // stored "publishedSchema" so that the change in format does not
-          // manifest as a spurious schema change.
-          46: {
-            migrateSchema: async (lc, sql) => {
-              const [{publications}] = await sql<{publications: string[]}[]>`
-                SELECT publications FROM ${sql(shardConfigTable)}`;
-              await setupTriggers(lc, sql, {...shard, publications});
-              lc.info?.(`Upgraded DDL event triggers`);
-            },
-          },
-        }
-      : {}),
   };
 }
 
 // Referenced in tests.
 export const CURRENT_SCHEMA_VERSION = Object.keys(
-  getIncrementalMigrations(
-    {
-      appID: 'unused',
-      shardNum: 0,
-      publications: ['foo'],
-    },
-    true,
-  ),
+  getIncrementalMigrations({
+    appID: 'unused',
+    shardNum: 0,
+    publications: ['foo'],
+  }),
 ).reduce((prev, curr) => Math.max(prev, parseInt(curr)), 0);

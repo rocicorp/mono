@@ -736,6 +736,9 @@ class TransactionProcessor {
     }
     this.#backfilling.apply(create);
     const table = mapPostgresToLite(create.spec);
+    // Drop any leftover unreported partial index that collides with this table
+    // name in SQLite's shared table/index namespace (see processCreateIndex).
+    this.#db.db.exec(`DROP INDEX IF EXISTS ${id(table.name)}`);
     this.#db.db.exec(createLiteTableStatement(table));
 
     // Write to metadata table
@@ -775,6 +778,9 @@ class TransactionProcessor {
       this.#db.db.exec(`ALTER TABLE ${id(oldName)} RENAME TO ${id(tmpName)}`);
       this.#db.db.exec(`ALTER TABLE ${id(tmpName)} RENAME TO ${id(newName)}`);
     } else {
+      // Drop any leftover unreported partial index that collides with the new
+      // table name in SQLite's shared namespace (see processCreateIndex).
+      this.#db.db.exec(`DROP INDEX IF EXISTS ${id(newName)}`);
       this.#db.db.exec(`ALTER TABLE ${id(oldName)} RENAME TO ${id(newName)}`);
     }
 
@@ -928,9 +934,9 @@ class TransactionProcessor {
     // Postgres drops the indexes that use a column along with it, but SQLite
     // refuses to drop a column that an index uses. The change source emits
     // `drop-index` changes for the indexes it knows about, but the replica
-    // can have others (e.g. partial indexes, which the DDL event functions
-    // leave out of their schema snapshots unless pgPartialIndexTriggers is
-    // set), so drop whichever indexes still use the column here.
+    // can have others (e.g. partial indexes left out of schema snapshots
+    // before zero-cache 1.15), so drop whichever indexes still use the column
+    // here.
     for (const index of this.#indexesUsingColumn(table, column)) {
       this.#db.db.exec(`DROP INDEX ${id(index)}`);
       this.#lc.info?.(`dropped index ${index}, which uses ${table}.${column}`);
@@ -959,7 +965,7 @@ class TransactionProcessor {
         db
           .prepare(
             `SELECT name, sql FROM sqlite_master
-               WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+               WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL`,
           )
           .all<{name: string; sql: string}>(table)
           .map(({name, sql}) => [name, sql]),
@@ -1005,7 +1011,9 @@ class TransactionProcessor {
     const index = mapPostgresToLiteIndex(create.spec);
     // The index can already exist if the stored upstream schema lagged behind
     // the one this replica was synced with (e.g. after a concurrent index
-    // command gave up on the DDL lock and its holder rolled back).
+    // command gave up on the DDL lock and its holder rolled back, or a partial
+    // index dropped upstream before zero-cache 1.15 when the DDL triggers left
+    // partial indexes out of the schema).
     this.#db.db.exec(`DROP INDEX IF EXISTS ${id(index.name)}`);
     createLiteIndex(this.#lc, this.#db.db, index);
 

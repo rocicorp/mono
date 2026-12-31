@@ -1565,8 +1565,8 @@ class ChangeMaker {
    * - create indexes
    *
    * The replicator also drops any replica index that still uses a column
-   * before dropping it, which covers indexes that the schema snapshots leave
-   * out (e.g. partial indexes without pgPartialIndexTriggers).
+   * before dropping it, which covers indexes that the schema snapshots left
+   * out before the DDL triggers reported partial indexes.
    */
   #makeSchemaChanges(
     lc: LogContext,

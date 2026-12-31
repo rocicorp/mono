@@ -101,12 +101,7 @@ export async function initializePostgresChangeSource(
     role: 'upstream-replication',
   });
   try {
-    await ensureShardSchema(
-      lc,
-      db,
-      shard,
-      syncOptions.installPartialIndexTriggers,
-    );
+    await ensureShardSchema(lc, db, shard);
 
     const {
       replica: restoredReplica,
