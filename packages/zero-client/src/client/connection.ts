@@ -113,9 +113,20 @@ export interface Connection {
    *          connection state change.
    */
   connect(opts?: {auth: string}): Promise<void>;
+
+  /**
+   * Starts a new WebSocket handshake for the same user, for example after
+   * the application refreshes a cookie used to authenticate Zero.
+   *
+   * Only affects a connected socket. Use `connect()` to resume from
+   * `needs-auth` or `error`. The promise resolves when the reconnect is
+   * requested. Observe `state` to know when the new connection is ready.
+   */
+  reconnect(): Promise<void>;
 }
 
 export class ConnectionImpl implements Connection {
+  readonly reconnect: () => Promise<void>;
   readonly #connectionManager: ConnectionManager;
   readonly #lc: LogContext;
   readonly #source: ConnectionSource;
@@ -125,11 +136,13 @@ export class ConnectionImpl implements Connection {
     connectionManager: ConnectionManager,
     lc: LogContext,
     setAuth: (auth: string) => void,
+    reconnect: () => Promise<void>,
   ) {
     this.#connectionManager = connectionManager;
     this.#lc = lc;
     this.#source = new ConnectionSource(connectionManager);
     this.#setAuth = setAuth;
+    this.reconnect = reconnect;
   }
 
   get state(): Source<ConnectionState> {
