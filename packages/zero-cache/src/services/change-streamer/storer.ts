@@ -1032,6 +1032,9 @@ export class Storer implements Service {
           );
           return [];
         });
+        // If the pool fails before the task runs (e.g. BEGIN rejects), reject
+        // startingReplicationState so commit doesn't hang waiting for it.
+        void pool.done().catch(reject);
       }
 
       tx = {

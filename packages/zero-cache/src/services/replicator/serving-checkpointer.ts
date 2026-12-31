@@ -82,9 +82,11 @@ export class ServingCheckpointer implements Service {
   #checkpoint() {
     let result;
     try {
-      [result] = this.#db.pragma<{busy: number; log: number}>(
-        'wal_checkpoint(PASSIVE)',
-      );
+      [result] = this.#db.pragma<{
+        busy: number;
+        log: number;
+        checkpointed: number;
+      }>('wal_checkpoint(PASSIVE)');
     } catch (e) {
       const suppressed = this.#logThrottle.admit('error');
       if (suppressed !== undefined) {
@@ -97,19 +99,31 @@ export class ServingCheckpointer implements Service {
       return;
     }
 
-    // In wal2 mode `log` counts the frames in both wal files, and `busy` is
-    // set if a reader prevented the checkpoint.
-    const {busy, log} = result;
+    // In wal2 mode `log` counts the frames in both wal files, `busy` is set
+    // if a reader prevented checkpointing the non-current wal file, and
+    // `checkpointed` is non-zero once the non-current wal file is fully
+    // checkpointed. A reader holding WAL_LOCK_PART1_FULL2 / WAL_LOCK_PART2_FULL1
+    // allows the checkpoint to succeed (`busy === 0, checkpointed > 0`) while
+    // blocking the writer from switching wal files (`wal2RestartOk`).
+    const {busy, log, checkpointed} = result;
     const walBytes = log * this.#pageSize;
     if (walBytes >= this.#walWarningBytes) {
-      const reason = busy
-        ? 'a reader (e.g. a long-running snapshot) is still reading the older wal file'
-        : 'checkpoints are not keeping up with writes';
-      const suppressed = this.#logThrottle.admit(busy ? 'busy' : 'behind');
+      const kind = busy
+        ? 'busy'
+        : checkpointed > 0
+          ? 'switch-blocked'
+          : 'behind';
+      const reason =
+        kind === 'busy'
+          ? 'a reader (e.g. a long-running snapshot) is still reading the older wal file'
+          : kind === 'switch-blocked'
+            ? 'the older wal file is checkpointed, but a reader (e.g. a long-running snapshot) is preventing the writer from switching wal files'
+            : 'checkpoints are not keeping up with writes';
+      const suppressed = this.#logThrottle.admit(kind);
       if (suppressed !== undefined) {
         this.#lc.warn?.(
           `replica wal is ${(walBytes / MB).toFixed(1)} MB: ${reason}`,
-          {walBytes, busy: !!busy, suppressed},
+          {walBytes, busy: !!busy, checkpointed, suppressed},
         );
       }
     }

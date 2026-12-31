@@ -84,6 +84,7 @@ export class TransactionPool {
   #lc: LogContext;
   readonly #mode: Mode;
   readonly #init: TaskRunner | undefined;
+  readonly #onInitFail: ((err: Error) => void) | undefined;
   readonly #cleanup: TaskRunner | undefined;
   readonly #tasks = new Queue<TaskRunner | Error | 'done'>();
   readonly #workers: Promise<unknown>[] = [];
@@ -118,6 +119,7 @@ export class TransactionPool {
     this.#lc = lc;
     this.#mode = mode;
     this.#init = init ? this.#stmtRunner(init) : undefined;
+    this.#onInitFail = init ? onInitFail.get(init) : undefined;
     this.#cleanup = cleanup ? this.#stmtRunner(cleanup) : undefined;
     this.#initialWorkers = initialWorkers;
     this.#numWorkers = initialWorkers;
@@ -212,6 +214,7 @@ export class TransactionPool {
     const {timeoutMs} = tt;
     const timeoutTask = tt.task === 'done' ? 'done' : this.#stmtRunner(tt.task);
 
+    let initRan = false;
     const worker = async (tx: PostgresTransaction) => {
       const start = performance.now();
       try {
@@ -232,13 +235,18 @@ export class TransactionPool {
 
         try {
           while (task !== 'done') {
-            if (
-              task instanceof Error ||
-              (task !== this.#init && this.#failure)
-            ) {
+            if (task instanceof Error) {
               throw this.#failure ?? task;
             }
+            if (task !== this.#init && this.#failure) {
+              // dequeue() may have handed us this task just before failure.
+              task.rejected(this.#failure);
+              throw this.#failure;
+            }
             await executeTask(task);
+            if (task === this.#init) {
+              initRan = true;
+            }
 
             // await the next task.
             task = await this.#tasks.dequeue(timeoutTask, timeoutMs);
@@ -257,23 +265,37 @@ export class TransactionPool {
         return last;
       } catch (e) {
         if (e !== this.#failure) {
-          this.fail(e); // A failure in any worker should fail the pool.
+          this.#failWorkers(e); // A failure in any worker should fail the pool.
         }
         throw e;
       }
     };
 
+    let workerErr: Error | undefined;
     const workerTx = runTx(db, worker, {mode: this.#mode})
       .catch(e => {
         if (e instanceof RollbackSignal) {
+          workerErr = e;
           // A RollbackSignal is used to gracefully rollback the postgres.js
           // transaction block. It should not be thrown up to the application.
           lc.debug?.('aborted transaction');
         } else {
+          workerErr = ensureError(e);
+          // BEGIN or connection startup can fail before the worker callback ever runs.
+          this.#failWorkers(e);
           throw e;
         }
       })
-      .finally(() => this.#numWorkers--);
+      .finally(() => {
+        if (!initRan) {
+          // Notify init helpers once per worker that exited before running init
+          // (e.g. importSnapshot's `imported` queue expects one result per worker).
+          this.#onInitFail?.(
+            workerErr ?? this.#failure ?? new RollbackSignal(),
+          );
+        }
+        this.#numWorkers--;
+      });
 
     // Attach a rejection handler immediately to prevent unhandledRejections.
     // The application will handle errors when it awaits processReadTask()
@@ -285,11 +307,10 @@ export class TransactionPool {
     // After adding the worker, enqueue a terminal signal if we are in either of the
     // terminal states (both of which prevent more tasks from being enqueued), to ensure
     // that the added worker eventually exits.
-    if (this.#done) {
-      this.#tasks.enqueue('done');
-    }
     if (this.#failure) {
       this.#tasks.enqueue(this.#failure);
+    } else if (this.#done) {
+      this.#tasks.enqueue('done');
     }
   }
 
@@ -359,11 +380,11 @@ export class TransactionPool {
                 );
               }
             })
-            .catch(e => this.fail(e));
+            .catch(e => this.#failWorkers(e));
         }, promiseVoid);
         return {pending: last.finally(r.resolve)};
       },
-      rejected: r.resolve,
+      rejected: () => r.resolve(),
     };
   }
 
@@ -443,8 +464,10 @@ export class TransactionPool {
     assert(!this.#done, 'already set done');
     this.#done = true;
 
-    for (let i = 0; i < this.#numWorkers; i++) {
-      this.#tasks.enqueue('done');
+    if (!this.#failure) {
+      for (let i = 0; i < this.#numWorkers; i++) {
+        this.#tasks.enqueue('done');
+      }
     }
   }
 
@@ -456,13 +479,29 @@ export class TransactionPool {
    * Signals all workers to fail their transactions with the given {@link err}.
    */
   fail(err: unknown) {
-    if (!this.#done && !this.#failure) {
+    if (!this.#done) {
+      this.#failWorkers(err);
+    }
+  }
+
+  // A worker or statement can fail after setDone() is called, or during BEGIN
+  // before the worker callback ever runs.
+  #failWorkers(err: unknown) {
+    if (!this.#failure) {
       this.#failure = ensureError(err); // Fail fast: this is checked in the worker loop.
       // Logged for informational purposes. It is the responsibility of
       // higher level logic to classify and handle the exception.
       const level =
         this.#failure instanceof ControlFlowError ? 'debug' : 'info';
       this.#lc[level]?.(this.#failure);
+
+      // Reject queued reads and resolve queued statement acknowledgements.
+      // Replace any queued done signals with the failure signals below.
+      for (const task of this.#tasks.drain()) {
+        if (task && task !== 'done' && !(task instanceof Error)) {
+          task.rejected(this.#failure);
+        }
+      }
 
       for (let i = 0; i < this.#numWorkers; i++) {
         // Enqueue the Error to terminate any workers waiting for tasks.
@@ -471,6 +510,11 @@ export class TransactionPool {
     }
   }
 }
+
+// Optional failure callbacks registered by init-task factories so callers
+// awaiting side-channel promises (like `imported` or `snapshotID`) do not hang
+// if a worker fails during connection startup or BEGIN before `init` runs.
+const onInitFail = new WeakMap<Task, (err: Error) => void>();
 
 type SynchronizeSnapshotTasks = {
   /**
@@ -511,12 +555,14 @@ export function synchronizedSnapshots(): SynchronizeSnapshotTasks {
     resolve: exportSnapshot,
     reject: failExport,
   } = resolver<string>();
+  snapshotExported.catch(() => {});
 
   const {
     promise: snapshotCaptured,
     resolve: captureSnapshot,
     reject: failCapture,
   } = resolver<unknown>();
+  snapshotCaptured.catch(() => {});
 
   // Set by the first worker to run its initTask, who becomes responsible for
   // exporting the snapshot. TODO: Plumb the workerNum and use that instead.
@@ -526,29 +572,34 @@ export function synchronizedSnapshots(): SynchronizeSnapshotTasks {
   //       as soon as the statements have been sent to the db. However, the `cleanupExport`
   //       task must `await` the result of `setSnapshot` to ensure that exporting transaction
   //       does not close before the snapshot has been captured.
-  return {
-    exportSnapshot: tx => {
-      if (!firstWorkerRun) {
-        firstWorkerRun = true;
-        const stmt =
-          tx`SELECT pg_export_snapshot() AS snapshot; SET TRANSACTION READ ONLY;`.simple();
-        // Intercept the promise to propagate the information to `snapshotExported`.
-        stmt.then(result => exportSnapshot(result[0].snapshot), failExport);
-        return [stmt]; // Also return the stmt so that it gets awaited (and errors handled).
-      }
-      return snapshotExported.then(snapshotID => [
-        tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`),
-        tx`SET TRANSACTION READ ONLY`.simple(),
-      ]);
-    },
+  const exportSnapshotTask: Task = tx => {
+    if (!firstWorkerRun) {
+      firstWorkerRun = true;
+      const stmt =
+        tx`SELECT pg_export_snapshot() AS snapshot; SET TRANSACTION READ ONLY;`.simple();
+      // Intercept the promise to propagate the information to `snapshotExported`.
+      stmt.then(result => exportSnapshot(result[0].snapshot), failExport);
+      return [stmt]; // Also return the stmt so that it gets awaited (and errors handled).
+    }
+    return snapshotExported.then(snapshotID => [
+      tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`),
+      tx`SET TRANSACTION READ ONLY`.simple(),
+    ]);
+  };
+  onInitFail.set(exportSnapshotTask, failExport);
 
-    setSnapshot: tx =>
-      snapshotExported.then(snapshotID => {
-        const stmt = tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`);
-        // Intercept the promise to propagate the information to `cleanupExport`.
-        stmt.then(captureSnapshot, failCapture);
-        return [stmt];
-      }),
+  const setSnapshotTask: Task = tx =>
+    snapshotExported.then(snapshotID => {
+      const stmt = tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`);
+      // Intercept the promise to propagate the information to `cleanupExport`.
+      stmt.then(captureSnapshot, failCapture);
+      return [stmt];
+    });
+  onInitFail.set(setSnapshotTask, failCapture);
+
+  return {
+    exportSnapshot: exportSnapshotTask,
+    setSnapshot: setSnapshotTask,
 
     cleanupExport: async () => {
       await snapshotCaptured;
@@ -574,6 +625,7 @@ export function sharedSnapshot(): {
     resolve: exportSnapshot,
     reject: failExport,
   } = resolver<string>();
+  snapshotExported.catch(() => {});
 
   // Set by the first worker to run its initTask, who becomes responsible for
   // exporting the snapshot.
@@ -589,24 +641,27 @@ export function sharedSnapshot(): {
   // initTask.
   let firstWorkerDone = false;
 
+  const init: Task = (tx, lc) => {
+    if (!firstWorkerRun) {
+      firstWorkerRun = true;
+      exporterLc = lc; // Remember which worker is the exporter.
+      const stmt = tx`SELECT pg_export_snapshot() AS snapshot;`.simple();
+      // Intercept the promise to propagate the information to `snapshotExported`.
+      stmt.then(result => exportSnapshot(result[0].snapshot), failExport);
+      return [stmt]; // Also return the stmt so that it gets awaited (and errors handled).
+    }
+    if (!firstWorkerDone) {
+      return snapshotExported.then(snapshotID => [
+        tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`),
+      ]);
+    }
+    lc.debug?.('All work is done. No need to set snapshot');
+    return [];
+  };
+  onInitFail.set(init, failExport);
+
   return {
-    init: (tx, lc) => {
-      if (!firstWorkerRun) {
-        firstWorkerRun = true;
-        exporterLc = lc; // Remember which worker is the exporter.
-        const stmt = tx`SELECT pg_export_snapshot() AS snapshot;`.simple();
-        // Intercept the promise to propagate the information to `snapshotExported`.
-        stmt.then(result => exportSnapshot(result[0].snapshot), failExport);
-        return [stmt]; // Also return the stmt so that it gets awaited (and errors handled).
-      }
-      if (!firstWorkerDone) {
-        return snapshotExported.then(snapshotID => [
-          tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`),
-        ]);
-      }
-      lc.debug?.('All work is done. No need to set snapshot');
-      return [];
-    },
+    init,
 
     cleanup: (_tx, lc) => {
       // Only the exporting worker's cleanup should disable snapshot-setting.
@@ -633,17 +688,18 @@ export function importSnapshot(snapshotID: string): {
   imported: Queue<void>;
 } {
   const imported = new Queue<void>();
+  const init: Task = tx => {
+    const stmt = tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`);
+    stmt.then(
+      () => imported.enqueue(),
+      err => imported.enqueueRejection(err),
+    );
+    return [stmt];
+  };
+  onInitFail.set(init, err => imported.enqueueRejection(err));
 
   return {
-    init: tx => {
-      const stmt = tx.unsafe(`SET TRANSACTION SNAPSHOT '${snapshotID}'`);
-      stmt.then(
-        () => imported.enqueue(),
-        err => imported.enqueueRejection(err),
-      );
-      return [stmt];
-    },
-
+    init,
     imported,
   };
 }
