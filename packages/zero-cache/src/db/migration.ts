@@ -379,6 +379,11 @@ async function runMigration(
 // step checks whether it has.
 const CONCURRENT_LOCK_POLL_INTERVAL_MS = 1000;
 
+// How long ending the client of the concurrent migration lock may wait for its
+// connection to close cleanly before destroying it, so that startup cannot
+// hang on it. The connection is idle by then, as the lock has been released.
+const CLIENT_END_TIMEOUT_SECONDS = 5;
+
 type ReservedDB = Awaited<ReturnType<PostgresDB['reserve']>>;
 
 class ConcurrentMigrationLock {
@@ -433,7 +438,7 @@ class ConcurrentMigrationLock {
       }
     } catch (e) {
       sql?.release();
-      void client?.end().catch(() => {});
+      void client?.end({timeout: CLIENT_END_TIMEOUT_SECONDS}).catch(() => {});
       throw e;
     }
     return new ConcurrentMigrationLock(lc, schemaName, client, sql);
@@ -486,7 +491,9 @@ class ConcurrentMigrationLock {
       this.#lc.warn?.(`Could not release the concurrent migration lock`, e);
     } finally {
       this.#sql.release();
-      await this.#client?.end().catch(() => {});
+      await this.#client
+        ?.end({timeout: CLIENT_END_TIMEOUT_SECONDS})
+        .catch(() => {});
     }
   }
 }

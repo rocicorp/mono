@@ -649,6 +649,11 @@ export function pgClient(
  * the inactivity watchdog (see `liveness`), and is not health probed. The
  * caller must end() it.
  *
+ * Its connection has no max lifetime. When the lifetime of a connection that
+ * is reserved (e.g. to hold a session-level lock) expires, postgres.js only
+ * ends it at its next ReadyForQuery after it is released, which an idle
+ * connection never gets, so end() would never resolve.
+ *
  * Returns `undefined` if `db` was not created by {@link pgClient}.
  */
 export function keepaliveClient(
@@ -664,7 +669,13 @@ export function keepaliveClient(
     lc,
     connectionURI,
     `${dbAppName}-${applicationName}`,
-    {...options, max: 1, liveness: 'keepalive', healthProbe: false},
+    {
+      ...options,
+      max: 1,
+      ['max_lifetime']: null,
+      liveness: 'keepalive',
+      healthProbe: false,
+    },
     opts,
   );
 }
