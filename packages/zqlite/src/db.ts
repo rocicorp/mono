@@ -186,6 +186,20 @@ export class Database implements Disposable {
     return this.#db.inTransaction;
   }
 
+  /**
+   * Keeps what this connection reads to one snapshot until the returned
+   * function is called. A transaction does so by itself. Outside of one, a
+   * snapshot lasts as long as a statement is open.
+   */
+  holdSnapshot(): () => void {
+    if (this.inTransaction) {
+      return () => {};
+    }
+    const rows = this.#db.prepare('SELECT 1 FROM sqlite_schema').iterate();
+    rows.next();
+    return () => rows.return?.();
+  }
+
   [Symbol.dispose](): void {
     this.close();
   }
@@ -315,42 +329,44 @@ export class Statement {
 }
 
 /**
+ * A column value as read from SQLite with `safeIntegers(true)`, i.e. before
+ * `fromSQLiteTypes` converts it to a `Value`.
+ */
+export type SQLiteValue = bigint | number | string | null;
+
+/**
  * Reads a statement's rows a batch at a time with one native call per batch
  * (`nextBatch`), instead of one per row as `next()` does.
  */
 export class BatchCursor {
   readonly #log: IterationLog;
   readonly #it: SQLite3StatementIterator;
-  readonly #columns: number;
+  /** The number of values in a row. */
+  readonly columnCount: number;
   #done = false;
 
   constructor(
     log: IterationLog,
     it: SQLite3StatementIterator,
-    columns: number,
+    columnCount: number,
   ) {
     this.#log = log;
     this.#it = it;
-    this.#columns = columns;
+    this.columnCount = columnCount;
   }
 
   /**
    * Reads up to `capacity` rows and returns their values in one row-major
    * array, empty once the rows are exhausted.
    */
-  next(capacity: number): (bigint | number | string | null)[] {
+  next(capacity: number): SQLiteValue[] {
     if (this.#done) {
       return [];
     }
     const start = performance.now();
-    let values: (bigint | number | string | null)[];
+    let values: SQLiteValue[];
     try {
-      values = this.#it.nextBatch(capacity) as (
-        | bigint
-        | number
-        | string
-        | null
-      )[];
+      values = this.#it.nextBatch(capacity) as SQLiteValue[];
     } catch (e) {
       this.#done = true;
       this.#log.log();
@@ -358,7 +374,7 @@ export class BatchCursor {
     } finally {
       this.#log.addSQLiteTime(performance.now() - start);
     }
-    if (values.length < capacity * this.#columns) {
+    if (values.length < capacity * this.columnCount) {
       // The iterator is finished, but the caller is still to consume this
       // batch: close() logs, so that the total time includes that work.
       this.#done = true;

@@ -45,11 +45,21 @@ import {
 } from '../../zql/src/ivm/source.ts';
 import type {Stream} from '../../zql/src/ivm/stream.ts';
 import {assertOrderingIncludesPK} from '../../zql/src/query/complete-ordering.ts';
-import type {BatchCursor, Database, Statement} from './db.ts';
-import {FetchSQLCache, type FetchSQL} from './fetch-sql.ts';
+import type {BatchCursor, Database, SQLiteValue, Statement} from './db.ts';
+import {
+  FetchSQLCache,
+  type BoundSQL,
+  type FetchSQL,
+  type LimitedFetchSQL,
+} from './fetch-sql.ts';
+import {WaysFinder, type WayQuery} from './fetch-ways.ts';
 import {recordIndexUsage} from './index-usage.ts';
 import {compile, format, sql} from './internal/sql.ts';
-import {StatementCache} from './internal/statement-cache.ts';
+import {
+  StatementCache,
+  type CachedStatement,
+} from './internal/statement-cache.ts';
+import {FewestRows, walkRows, walksToTry} from './limited-fetch.ts';
 import {
   generateWithPendingDelta,
   generateWithPendingDeltaUnordered,
@@ -61,8 +71,10 @@ import {
   buildGroupCountsQuery,
   toSQLiteType,
 } from './query-builder.ts';
+import {readIndexes} from './table-indexes.ts';
 
 type Statements = {
+  readonly db: Database;
   readonly cache: StatementCache;
   readonly insert: Statement;
   readonly delete: Statement;
@@ -77,6 +89,13 @@ let eventCount = 0;
 // fewer than the rows consumed.
 const FIRST_BATCH_ROWS = 1;
 const MAX_BATCH_ROWS = 128;
+
+/** A run of a SELECT that is being read. */
+type Read = {
+  readonly cache: StatementCache;
+  readonly cachedStatement: CachedStatement;
+  readonly cursor: BatchCursor;
+};
 
 export type TableSourceOptions = {
   /**
@@ -119,14 +138,13 @@ export class TableSource implements Source {
   readonly #connections: Connection[] = [];
   readonly #table: string;
   readonly #columns: Record<string, SchemaValue>;
-  // Maps sorted columns JSON string (e.g. '["a","b"]) to Set of columns.
-  readonly #uniqueIndexes: Map<string, Set<string>>;
   readonly #primaryKey: PrimaryKey;
   readonly #logConfig: LogConfig;
   readonly #lc: LogContext;
   readonly #shouldYield: () => boolean;
   readonly #skipUnobservableChanges: boolean;
   readonly #primaryKeySort: Ordering;
+  readonly #waysFinder: WaysFinder;
   #stmts: Statements;
   #overlay?: Overlay | undefined;
   #pushEpoch = 0;
@@ -158,9 +176,10 @@ export class TableSource implements Source {
     this.#logConfig = logConfig;
     this.#table = tableName;
     this.#columns = columns;
-    this.#uniqueIndexes = getUniqueIndexes(db, tableName);
     this.#primaryKey = primaryKey;
     this.#primaryKeySort = primaryKey.map(k => [k, 'asc']);
+    const indexes = readIndexes(db, tableName);
+    this.#waysFinder = new WaysFinder(tableName, columns, indexes);
     this.#stmts = this.#getStatementsFor(db);
     this.#shouldYield = shouldYield;
     this.#skipUnobservableChanges = options.skipUnobservableChanges ?? false;
@@ -170,7 +189,12 @@ export class TableSource implements Source {
 
     const primaryKeyStr = JSON.stringify(primaryKey.toSorted());
     assert(
-      this.#uniqueIndexes.has(primaryKeyStr),
+      indexes.some(
+        index =>
+          index.isUnique &&
+          index.predicate === undefined &&
+          JSON.stringify(index.columns.toSorted()) === primaryKeyStr,
+      ),
       `primary key ${primaryKeyStr} does not have a UNIQUE index`,
     );
   }
@@ -271,6 +295,7 @@ export class TableSource implements Source {
     }
 
     const stmts = {
+      db,
       cache: new StatementCache(db),
       insert: db.prepare(
         compile(
@@ -351,6 +376,7 @@ export class TableSource implements Source {
       this.#columns,
       transformedFilters.filters,
       sort,
+      (select, text) => this.#waysFinder.find(this.#stmts.db, select, text),
     );
     const input: SourceInput = {
       getSchema: () => schema,
@@ -534,65 +560,177 @@ export class TableSource implements Source {
   }
 
   /**
-   * The rows of `queries`, run one after another as `buildSelectQueries`
-   * requires. Each statement is run only once the previous one is exhausted,
-   * so a fetch that stops early never runs the rest.
+   * The rows of `queries`, run one after another as `buildSelects` requires.
+   * Each statement is run only once the previous one is exhausted, so a fetch
+   * that stops early never runs the rest.
    */
   *#queryRows(
     queries: readonly FetchSQL[],
     debug: DebugDelegate | undefined,
   ): Generator<Row, void, undefined> {
-    const {cache} = this.#stmts;
-    for (const sqlAndBindings of queries) {
-      // The text of a fetch shape is the same string every time, so it needs
-      // no normalizing.
-      const cachedStatement = cache.getExact(sqlAndBindings.text);
-      const cursor = cachedStatement.statement.batches(sqlAndBindings.values);
-      try {
-        debug?.initQuery(this.#table, sqlAndBindings.text);
-        yield* this.#readRows(
-          cursor,
-          this.#rawColumnsFor(cachedStatement.statement),
-          sqlAndBindings.text,
-          debug,
-        );
-      } finally {
-        // Ensure the SQLite cursor is closed.
-        cursor.close();
-        recordIndexUsage(cachedStatement.statement, this.#table);
-        if (debug) {
-          let totalNvisit = 0;
-          const planLines: string[] = [];
-          for (let i = 0; ; i++) {
-            const nvisit = cachedStatement.statement.scanStatus(
-              i,
-              SQLite3Database.SQLITE_SCANSTAT_NVISIT,
-              1,
-            );
-            if (nvisit === undefined) {
-              break;
+    for (const query of queries) {
+      yield* query.ways
+        ? this.#limitedRows(query, debug)
+        : this.#readRows(query, 0, debug);
+    }
+  }
+
+  /**
+   * The rows of one SELECT, by the walks that `walksToTry` gives and then, if
+   * none of them got to the end, by the SELECT that it returns. Each goes on
+   * after the rows that the ones before it gave, so all have to read one
+   * snapshot.
+   */
+  *#limitedRows(
+    {ways, limit, bind}: LimitedFetchSQL,
+    debug: DebugDelegate | undefined,
+  ): Generator<Row, void, undefined> {
+    const counted = new Set<string>();
+    const fewestRows = new FewestRows(ways.valueIndexes, (index, rows) => {
+      // However often a fetch counts, that is one use of the index.
+      const isUse = !counted.has(index);
+      counted.add(index);
+      return this.#holds(bind(['holds', index]), rows, isUse, debug);
+    });
+    const walks = walksToTry(ways, limit, fewestRows, () =>
+      ways.ownWayOf(this.#explain(bind('plan'))),
+    );
+    let given = 0;
+    const releaseSnapshot = this.#stmts.db.holdSnapshot();
+    try {
+      let walk = walks.next();
+      for (; !walk.done; walk = walks.next()) {
+        const {query, rowsLeft} = walk.value;
+        const way: WayQuery =
+          query === 'walkByRows' ? query : [query, fewestRows.index().name];
+        const read = this.#open(bind(way), debug);
+        try {
+          const columns = this.#rawColumnsFor(read.cachedStatement.statement);
+          const rows = walkRows(
+            capacity => this.#nextBatch(read, capacity),
+            columns.map(({name}) => name),
+            ways,
+            limit,
+            rowsLeft,
+          );
+          let position = 0;
+          let result = rows.next();
+          for (; !result.done; result = rows.next()) {
+            if (position === given) {
+              const {values, offset} = result.value;
+              given++;
+              yield this.#vendRow(read, columns, values, offset, debug);
             }
-            totalNvisit += Number(nvisit);
-            const explain = cachedStatement.statement.scanStatus(
-              i,
-              SQLite3Database.SQLITE_SCANSTAT_EXPLAIN,
-              1,
-            );
-            if (typeof explain === 'string' && explain.length > 0) {
-              planLines.push(explain);
-            }
+            position++;
           }
-          if (totalNvisit !== 0) {
-            debug.recordNVisit(this.#table, sqlAndBindings.text, totalNvisit);
+          const wereAll = result.value;
+          if (wereAll) {
+            return;
           }
-          if (planLines.length > 0) {
-            debug.recordExplain(this.#table, sqlAndBindings.text, planLines);
-          }
-          cachedStatement.statement.scanStatusReset();
+        } finally {
+          this.#close(read, debug);
         }
-        cache.return(cachedStatement);
+      }
+      const rest: WayQuery =
+        walk.value === 'own' ? 'own' : ['sort', fewestRows.index().name];
+      yield* this.#readRows(bind(rest), given, debug);
+    } finally {
+      releaseSnapshot();
+    }
+  }
+
+  /** What an `EXPLAIN QUERY PLAN` says of how SQLite finds the rows. */
+  #explain({text, values}: BoundSQL): string {
+    const {cache} = this.#stmts;
+    const cachedStatement = cache.getExact(text);
+    try {
+      const loop = cachedStatement.statement.get<{detail: string}>(...values);
+      return must(loop).detail;
+    } finally {
+      cache.return(cachedStatement);
+    }
+  }
+
+  /** Whether a query of `buildHoldsQuery` finds at least `rows` rows. */
+  #holds(
+    {text, values}: BoundSQL,
+    rows: number,
+    isUse: boolean,
+    debug: DebugDelegate | undefined,
+  ): boolean {
+    const {cache} = this.#stmts;
+    const cachedStatement = cache.getExact(text);
+    try {
+      debug?.initQuery(this.#table, text);
+      return (
+        cachedStatement.statement.pluck(true).get(...values, rows - 1) !==
+        undefined
+      );
+    } finally {
+      if (isUse) {
+        recordIndexUsage(cachedStatement.statement, this.#table);
+      }
+      this.#recordScans(cachedStatement, debug);
+      cache.return(cachedStatement);
+    }
+  }
+
+  /** Runs a SELECT, which has to be {@link #close closed}. */
+  #open({text, values}: BoundSQL, debug: DebugDelegate | undefined): Read {
+    const {cache} = this.#stmts;
+    // The text of a fetch shape is the same string every time, so it needs
+    // no normalizing.
+    const cachedStatement = cache.getExact(text);
+    debug?.initQuery(this.#table, text);
+    const cursor = cachedStatement.statement.batches(values);
+    return {cache, cachedStatement, cursor};
+  }
+
+  #close(
+    {cache, cachedStatement, cursor}: Read,
+    debug: DebugDelegate | undefined,
+  ) {
+    cursor.close();
+    recordIndexUsage(cachedStatement.statement, this.#table);
+    this.#recordScans(cachedStatement, debug);
+    cache.return(cachedStatement);
+  }
+
+  #recordScans(
+    {sql: text, statement}: CachedStatement,
+    debug: DebugDelegate | undefined,
+  ) {
+    if (!debug) {
+      return;
+    }
+    let totalNvisit = 0;
+    const planLines: string[] = [];
+    for (let i = 0; ; i++) {
+      const nvisit = statement.scanStatus(
+        i,
+        SQLite3Database.SQLITE_SCANSTAT_NVISIT,
+        1,
+      );
+      if (nvisit === undefined) {
+        break;
+      }
+      totalNvisit += Number(nvisit);
+      const explain = statement.scanStatus(
+        i,
+        SQLite3Database.SQLITE_SCANSTAT_EXPLAIN,
+        1,
+      );
+      if (typeof explain === 'string' && explain.length > 0) {
+        planLines.push(explain);
       }
     }
+    if (totalNvisit !== 0) {
+      debug.recordNVisit(this.#table, text, totalNvisit);
+    }
+    if (planLines.length > 0) {
+      debug.recordExplain(this.#table, text, planLines);
+    }
+    statement.scanStatusReset();
   }
 
   /**
@@ -633,49 +771,78 @@ export class TableSource implements Source {
     return getOrInsertComputed(this.#rawColumns, statement, () =>
       statement
         .columns()
+        // A walk of `buildWalkQuery` has one more column than the table.
+        .slice(0, Object.keys(this.#columns).length)
         .map(({name}) => rawColumn(this.#columns, name, this.#table)),
     );
   }
 
+  /** The rows of a SELECT after the first `skip`. */
   *#readRows(
-    cursor: BatchCursor,
-    columns: readonly RawColumn[],
-    query: string,
+    query: BoundSQL,
+    skip: number,
     debug: DebugDelegate | undefined,
-  ): IterableIterator<Row> {
-    for (let capacity = FIRST_BATCH_ROWS; ;) {
-      const {ivmSampling, slowRowThreshold} = this.#logConfig;
-      const sampled = ivmSampling > 0 && ++eventCount % ivmSampling === 0;
-      const start = sampled ? performance.now() : 0;
-      const values = cursor.next(capacity);
-      const n = values.length / columns.length;
-      if (sampled) {
-        const duration = performance.now() - start;
-        // slowRowThreshold is per row: scale it by the rows actually read.
-        if (duration > slowRowThreshold * Math.max(n, 1)) {
-          this.#lc.warn?.(
-            `table-source.next took too long for ${query}. Are you missing an index? duration: ${duration}ms`,
-          );
+  ): Generator<Row, void, undefined> {
+    const read = this.#open(query, debug);
+    try {
+      const columns = this.#rawColumnsFor(read.cachedStatement.statement);
+      const width = columns.length;
+      let skipped = 0;
+      for (let capacity = FIRST_BATCH_ROWS; ;) {
+        const values = this.#nextBatch(read, capacity);
+        if (values.length === 0) {
+          return;
         }
+        for (let offset = 0; offset < values.length; offset += width) {
+          if (skipped < skip) {
+            skipped++;
+            continue;
+          }
+          yield this.#vendRow(read, columns, values, offset, debug);
+        }
+        capacity = Math.min(capacity * 2, MAX_BATCH_ROWS);
       }
-      if (n === 0) {
-        return;
-      }
-      // Rows are converted only when they are consumed, so rows read ahead
-      // and never used cost no conversion and cannot fail the fetch.
-      for (let r = 0; r < n; r++) {
-        const row = fromSQLiteRawRow(
-          columns,
-          values,
-          this.#table,
-          r * columns.length,
-        );
-        this.#rowsRead++;
-        debug?.rowVended(this.#table, query, row);
-        yield row;
-      }
-      capacity = Math.min(capacity * 2, MAX_BATCH_ROWS);
+    } finally {
+      this.#close(read, debug);
     }
+  }
+
+  #nextBatch(
+    {cachedStatement, cursor}: Read,
+    capacity: number,
+  ): readonly SQLiteValue[] {
+    const {ivmSampling, slowRowThreshold} = this.#logConfig;
+    const sampled = ivmSampling > 0 && ++eventCount % ivmSampling === 0;
+    const start = sampled ? performance.now() : 0;
+    const values = cursor.next(capacity);
+    if (sampled) {
+      const duration = performance.now() - start;
+      const n = values.length / cursor.columnCount;
+      // slowRowThreshold is per row: scale it by the rows actually read.
+      if (duration > slowRowThreshold * Math.max(n, 1)) {
+        this.#lc.warn?.(
+          `table-source.next took too long for ${cachedStatement.sql}. Are you missing an index? duration: ${duration}ms`,
+        );
+      }
+    }
+    return values;
+  }
+
+  /**
+   * Converts a row of a batch. Only rows that are consumed are, so that those
+   * read ahead and never used cost no conversion and cannot fail the fetch.
+   */
+  #vendRow(
+    {cachedStatement}: Read,
+    columns: readonly RawColumn[],
+    values: readonly SQLiteValue[],
+    offset: number,
+    debug: DebugDelegate | undefined,
+  ): Row {
+    const row = fromSQLiteRawRow(columns, values, this.#table, offset);
+    this.#rowsRead++;
+    debug?.rowVended(this.#table, cachedStatement.sql, row);
+    return row;
   }
 
   *push(change: SourceChange): Stream<'yield'> {
@@ -1077,34 +1244,6 @@ function sqliteValuesEqual(
   return toSQLiteType(a, type) === toSQLiteType(b, type);
 }
 
-function getUniqueIndexes(
-  db: Database,
-  tableName: string,
-): Map<string, Set<string>> {
-  const sqlAndBindings = format(
-    sql`
-    SELECT idx.name, json_group_array(col.name) as columnsJSON
-      FROM sqlite_master as idx
-      JOIN pragma_index_list(idx.tbl_name) AS info ON info.name = idx.name
-      JOIN pragma_index_info(idx.name) as col
-      WHERE idx.tbl_name = ${tableName} AND
-            idx.type = 'index' AND 
-            info."unique" != 0 AND
-            info.partial = 0
-      GROUP BY idx.name
-      ORDER BY idx.name`,
-  );
-  const stmt = db.prepare(sqlAndBindings.text);
-  const indexes = stmt.all<{columnsJSON: string}>(...sqlAndBindings.values);
-  return new Map(
-    indexes.map(({columnsJSON}) => {
-      const columns = JSON.parse(columnsJSON);
-      const set = new Set<string>(columns);
-      return [JSON.stringify(columns.sort()), set];
-    }),
-  );
-}
-
 function toSQLiteTypes(
   columns: readonly string[],
   row: Row,
@@ -1127,12 +1266,6 @@ export function toSQLiteTypeName(type: ValueType) {
       return 'TEXT';
   }
 }
-
-/**
- * A column value as read from SQLite with `safeIntegers(true)`, i.e. before
- * {@link fromSQLiteTypes} converts it to a {@link Value}.
- */
-export type SQLiteValue = bigint | number | string | null;
 
 /** A row as read from SQLite, before {@link fromSQLiteTypes}. */
 export type SQLiteRow = Readonly<Record<string, SQLiteValue>>;
