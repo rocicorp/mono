@@ -164,12 +164,16 @@ export class Take implements Operator, TakeBoundProvider {
       return emptyArray;
     }
     return new TakeNodes(
-      this.#input.fetch(req)[Symbol.iterator](),
+      this.#input.fetch(this.#withLimit(req))[Symbol.iterator](),
       this.getSchema().compareRows,
       takeState.bound,
       this.#limit,
       this.#getRowHiddenFromFetch,
     );
+  }
+
+  #withLimit(req: FetchRequest): FetchRequest {
+    return {...req, limit: Math.min(req.limit ?? Infinity, this.#limit)};
   }
 
   readonly #getRowHiddenFromFetch = (): Row | undefined =>
@@ -199,7 +203,7 @@ export class Take implements Operator, TakeBoundProvider {
     let downstreamEarlyReturn = true;
     let exceptionThrown = false;
     try {
-      for (const inputNode of this.#input.fetch(req)) {
+      for (const inputNode of this.#input.fetch(this.#withLimit(req))) {
         if (inputNode === 'yield') {
           yield 'yield';
           continue;
@@ -428,7 +432,7 @@ export class Take implements Operator, TakeBoundProvider {
       this.#takeGate?.open();
     }
     try {
-      const it = this.#input.fetch(req)[Symbol.iterator]();
+      const it = this.#input.fetch({...req, limit: n})[Symbol.iterator]();
       for (;;) {
         const r = it.next();
         if (r.done) {

@@ -1,24 +1,47 @@
+import {must} from '../../shared/src/must.ts';
 import {assignProperty} from '../../shared/src/objects.ts';
 import type {Ordering} from '../../zero-protocol/src/ast.ts';
 import type {Row} from '../../zero-protocol/src/data.ts';
 import type {SchemaValue} from '../../zero-schema/src/table-schema.ts';
+import type {NoSubqueryCondition} from '../../zql/src/builder/filter.ts';
 import type {Constraint} from '../../zql/src/ivm/constraint.ts';
 import type {
   FetchRequest,
   MultiConstraint,
 } from '../../zql/src/ivm/operator.ts';
+import type {WayQuery, Ways} from './fetch-ways.ts';
+import {getOrInsertBounded} from './internal/bounded-map.ts';
 import {format} from './internal/sql.ts';
 import {
   Binding,
-  buildSelectQueries,
+  buildSelects,
   toSQLiteType,
-  type NoSubqueryCondition,
+  type Select,
 } from './query-builder.ts';
 
-export type FetchSQL = {
+export type BoundSQL = {
   readonly text: string;
   readonly values: readonly unknown[];
 };
+
+/** One SELECT of a fetch with a `limit` that there are {@link Ways} to read. */
+export type LimitedFetchSQL = {
+  readonly ways: Ways;
+  readonly limit: number;
+  readonly bind: (way: WayQuery) => BoundSQL;
+};
+
+export type FetchSQL =
+  | (BoundSQL & {readonly ways?: undefined})
+  | LimitedFetchSQL;
+
+/** Finds the {@link Ways} to read a SELECT, given its text too. */
+type FindWays = (select: Select, text: string) => Ways | undefined;
+
+/** A {@link FetchSQL} without the values of a fetch. */
+type Template =
+  | (BoundSQL & {readonly ways?: undefined})
+  | Pick<LimitedFetchSQL, 'ways'>;
 
 /**
  * More shapes than a connection is expected to fetch. Past it the cache is
@@ -31,51 +54,58 @@ const filterIDs = new WeakMap<NoSubqueryCondition, number>();
 let nextFilterID = 0;
 
 /**
- * Builds the SELECTs of {@link buildSelectQueries} for the fetches of one
+ * Builds the SELECTs of {@link buildSelects} for the fetches of one
  * connection, formatting the SQL text only once per fetch shape.
  *
  * Building and formatting the SQL is a fixed cost of every fetch that is
  * comparable to running the statement for the small fetches IVM does most.
  * The text depends only on the fetch's shape, though: which columns it
  * constrains, how many entries each multi-constraint has, its direction,
- * which columns of its start row are NULL, and its `req.filter`. The values
- * are bound to `?` placeholders, so a shape's text is built once with a
- * {@link Binding} in place of each value, and each fetch only reads its values
- * from those.
+ * whether it has a `limit`, which columns of its start row are NULL, and its
+ * `req.filter`. The values are bound to `?` placeholders, so a shape's text is
+ * built once with a {@link Binding} in place of each value, and each fetch only
+ * reads its values from those.
  */
 export class FetchSQLCache {
   readonly #tableName: string;
   readonly #columns: Record<string, SchemaValue>;
   readonly #filters: NoSubqueryCondition | undefined;
   readonly #order: Ordering | undefined;
-  readonly #templates = new Map<string, readonly FetchSQL[]>();
+  readonly #findWays: FindWays | undefined;
+  readonly #templates = new Map<string, readonly Template[]>();
 
   constructor(
     tableName: string,
     columns: Record<string, SchemaValue>,
     filters: NoSubqueryCondition | undefined,
     order: Ordering | undefined,
+    findWays?: FindWays,
   ) {
     this.#tableName = tableName;
     this.#columns = columns;
     this.#filters = filters;
     this.#order = order;
+    this.#findWays = findWays;
   }
 
   get(req: FetchRequest): FetchSQL[] {
-    const key = this.#shapeKey(req);
-    let templates = this.#templates.get(key);
-    if (templates === undefined) {
-      templates = this.#buildTemplates(req);
-      if (this.#templates.size >= MAX_SHAPES) {
-        this.#templates.clear();
+    const templates = getOrInsertBounded(
+      this.#templates,
+      this.#shapeKey(req),
+      MAX_SHAPES,
+      () => this.#buildTemplates(req),
+    );
+    return templates.map((template): FetchSQL => {
+      if (template.ways === undefined) {
+        return bind(template, req);
       }
-      this.#templates.set(key, templates);
-    }
-    return templates.map(({text, values}) => ({
-      text,
-      values: values.map(v => (v instanceof Binding ? v.get(req) : v)),
-    }));
+      const {ways} = template;
+      return {
+        ways,
+        limit: must(req.limit),
+        bind: way => bind(ways.query(way), req),
+      };
+    });
   }
 
   // Column names are never empty and never contain NUL, so terminating each
@@ -83,6 +113,7 @@ export class FetchSQLCache {
   #shapeKey(req: FetchRequest): string {
     const {constraint, multiConstraints, start, filter} = req;
     let key = req.reverse ? 'r' : 'f';
+    key += isLimited(req) ? 'l' : 'a';
     if (constraint) {
       for (const k in constraint) {
         key += k + '\0';
@@ -120,7 +151,7 @@ export class FetchSQLCache {
     return key;
   }
 
-  #buildTemplates(req: FetchRequest): FetchSQL[] {
+  #buildTemplates(req: FetchRequest): readonly Template[] {
     const columns = this.#columns;
     const binding = (
       get: (req: FetchRequest) => unknown,
@@ -171,7 +202,8 @@ export class FetchSQLCache {
       start = {basis: req.start.basis, row: row as Row};
     }
 
-    return buildSelectQueries(
+    const findWays = isLimited(req) ? this.#findWays : undefined;
+    return buildSelects(
       this.#tableName,
       columns,
       constraint,
@@ -181,8 +213,24 @@ export class FetchSQLCache {
       start,
       multiConstraints,
       req.filter,
-    ).map(query => format(query));
+    ).map(select => {
+      const formatted = format(select.query);
+      const ways = findWays?.(select, formatted.text);
+      return ways ? {ways} : formatted;
+    });
   }
+}
+
+/** Whether `limit` counts nodes. A query may have any number, which is no hint. */
+function isLimited({limit = 0}: FetchRequest): boolean {
+  return limit > 0 && Number.isSafeInteger(limit);
+}
+
+function bind({text, values}: BoundSQL, req: FetchRequest): BoundSQL {
+  return {
+    text,
+    values: values.map(v => (v instanceof Binding ? v.get(req) : v)),
+  };
 }
 
 function isNullish(v: unknown): boolean {

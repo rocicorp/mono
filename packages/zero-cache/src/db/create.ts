@@ -1,6 +1,7 @@
 import type {LogContext} from '@rocicorp/logger';
 import {SqliteError} from '@rocicorp/zero-sqlite3';
 import type {Database} from '../../../zqlite/src/db.ts';
+import {rowidName} from '../../../zqlite/src/rowid.ts';
 import {ZERO_VERSION_COLUMN_NAME} from '../services/replicator/schema/constants.ts';
 import {assertValidLiteColumnSpec} from '../types/lite.ts';
 import {id, idList} from '../types/sql.ts';
@@ -90,8 +91,7 @@ export function createLiteIndex(
         .all<{name: string}>(index.tableName)
         .map(({name}) => name),
     );
-    // A column of the table with one of the names of the rowid hides it.
-    const rowid = ROWID_NAMES.find(name => !tableCols.has(name));
+    const rowid = rowidName(tableCols);
     if (!rowid) {
       throw e;
     }
@@ -123,5 +123,3 @@ export function createLiteIndex(
   }
   db.exec(stmt);
 }
-
-const ROWID_NAMES = ['rowid', '_rowid_', 'oid'];

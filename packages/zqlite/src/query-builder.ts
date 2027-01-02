@@ -1,13 +1,13 @@
 import type {SQLQuery} from '@databases/sql';
 import {assert, unreachable} from '../../shared/src/asserts.ts';
-import {deepEqual} from '../../shared/src/json.ts';
+import {deepEqual, type ReadonlyJSONValue} from '../../shared/src/json.ts';
 import {
   isLikeOperator,
   isNegatedOperator,
   jsonLiteralType,
-  type Condition,
   type JsonPathReference,
   type Ordering,
+  type OrderPart,
   type SimpleCondition,
   type ValuePosition,
 } from '../../zero-protocol/src/ast.ts';
@@ -16,6 +16,7 @@ import type {
   ValueType,
 } from '../../zero-schema/src/table-schema.ts';
 import {valueTypeOf} from '../../zero-types/src/schema-value.ts';
+import type {NoSubqueryCondition} from '../../zql/src/builder/filter.ts';
 import type {Constraint} from '../../zql/src/ivm/constraint.ts';
 import type {
   FetchRequest,
@@ -24,14 +25,42 @@ import type {
 } from '../../zql/src/ivm/operator.ts';
 import {sql} from './internal/sql.ts';
 
-/**
- * Condition type without correlated subqueries.
- * This matches the output of transformFilters from zql/builder/filter.ts
- */
-export type NoSubqueryCondition = Exclude<
-  Condition,
-  {type: 'correlatedSubquery'}
->;
+/** A condition of a `WHERE`, with what tells whether an index serves it. */
+export type Term = Comparison & {
+  readonly sql: SQLQuery;
+  /** The columns it reads. */
+  readonly columns: readonly string[];
+  /** The part of the fetch's filter that it is, if it is one. */
+  readonly condition?: NoSubqueryCondition | undefined;
+  /** Whether it says which rows come after the start row. */
+  readonly isOfStart?: boolean | undefined;
+};
+
+/** How a {@link Term} compares its columns to values, if it does nothing else. */
+type Comparison =
+  /** Holds its one column to a value. That of a constraint is not known yet. */
+  | {
+      readonly compares: '=';
+      readonly value?: ReadonlyJSONValue | undefined;
+    }
+  /** Holds its one column to NULL. */
+  | {readonly compares: 'null'}
+  /** Finds the values of a list. */
+  | {readonly compares: 'in'; readonly listLength: number}
+  /** Bounds its one column on one side. */
+  | {readonly compares: '>' | '<'}
+  /** Bounds it by NULL, which is below every value. */
+  | {readonly compares: 'notNull'}
+  | {readonly compares?: undefined};
+
+/** One of the SELECTs of a fetch, and what it is made of. */
+export type Select = {
+  readonly query: SQLQuery;
+  /** The conditions ANDed in the `WHERE`. */
+  readonly terms: () => readonly Term[];
+  /** The order of the rows, in the direction of the fetch. */
+  readonly order: Ordering;
+};
 
 /**
  * Builds the SELECTs for a fetch. Running them in order and concatenating
@@ -44,9 +73,9 @@ export type NoSubqueryCondition = Exclude<
  * before every other value, so the group follows all of the first SELECT's
  * rows, and a fetch that stops early never needs to run the second.
  */
-export function buildSelectQueries(
+export function buildSelects(
   tableName: string,
-  columns: Record<string, SchemaValue>,
+  columns: Readonly<Record<string, SchemaValue>>,
   constraint: Constraint | undefined,
   filters: NoSubqueryCondition | undefined,
   order: Ordering | undefined,
@@ -54,68 +83,202 @@ export function buildSelectQueries(
   start: Start | undefined,
   multiConstraints?: readonly MultiConstraint[] | undefined,
   fetchFilters?: NoSubqueryCondition | undefined,
-): [SQLQuery] | [SQLQuery, SQLQuery] {
-  const select = sql`SELECT ${sql.join(
-    Object.keys(columns).map(c => sql.ident(c)),
-    sql`,`,
-  )} FROM ${sql.ident(tableName)}`;
-  const leading: SQLQuery[] = constraintsToSQL(constraint, columns);
-
-  if (multiConstraints) {
-    for (const mc of multiConstraints) {
-      if (mc.length > 0) {
-        leading.push(multiConstraintToSQL(mc, columns));
-      }
-    }
-  }
-
-  const trailing: SQLQuery[] = [];
-  if (filters) {
-    trailing.push(filtersToSQL(filters));
-  }
+): readonly [Select] | readonly [Select, Select] {
+  const from = sql`SELECT ${columnList(columns)} FROM ${sql.ident(tableName)}`;
+  const leading = constraintTerms(constraint, multiConstraints, columns);
 
   // FilterStart can push down the same condition the source already has.
   // Repeating it can make SQLite sort instead of streaming in index order.
-  if (fetchFilters && !deepEqual(filters, fetchFilters)) {
-    trailing.push(filtersToSQL(fetchFilters));
-  }
+  const allFilters = [
+    filters,
+    deepEqual(filters, fetchFilters) ? undefined : fetchFilters,
+  ].filter(f => f !== undefined);
+  const trailing = allFilters.map(filtersToSQL);
 
-  const orderBy =
-    order && order.length > 0 ? orderByToSQL(order, !!reverse) : undefined;
-  const selectWhere = (constraints: SQLQuery[]) => {
+  const fetchOrder = (order ?? []).map(([field, direction]): OrderPart => [
+    field,
+    reverse ? (direction === 'asc' ? 'desc' : 'asc') : direction,
+  ]);
+  const select = (
+    startConstraint: StartConstraint | undefined,
+    nullGroup: Term | undefined,
+  ): Select => {
+    const constraints = [
+      ...leading.map(term => term.sql),
+      ...(startConstraint ? [startToSQL(startConstraint)] : []),
+      ...(nullGroup ? [nullGroup.sql] : []),
+      ...trailing,
+    ];
     const query =
       constraints.length > 0
-        ? sql`${select} WHERE ${sql.join(constraints, sql` AND `)}`
-        : select;
-    return orderBy ? sql`${query} ${orderBy}` : query;
+        ? sql`${from} WHERE ${sql.join(constraints, sql` AND `)}`
+        : from;
+    return {
+      query:
+        fetchOrder.length > 0
+          ? sql`${query} ${orderByToSQL(fetchOrder)}`
+          : query,
+      terms: () => [
+        ...leading,
+        ...(startConstraint ? startTerms(startConstraint, fetchOrder) : []),
+        ...(nullGroup ? [nullGroup] : []),
+        ...allFilters.flatMap(filterTerms),
+      ],
+      order: fetchOrder,
+    };
   };
 
   if (!start) {
-    return [selectWhere([...leading, ...trailing])];
+    return [select(undefined, undefined)];
   }
 
   assert(order !== undefined, 'start requires ordering');
-  const {constraint: startConstraint, excludesNullGroup} =
-    gatherStartConstraints(start, reverse, order, columns);
-  const query = selectWhere([...leading, startConstraint, ...trailing]);
+  const startConstraint = gatherStartConstraints(
+    start,
+    reverse,
+    order,
+    columns,
+  );
+  const beforeNullGroup = select(startConstraint, undefined);
   const [leadingField] = order[0];
   if (
-    !excludesNullGroup ||
+    !startConstraint.excludesNullGroup ||
     // The rest of the fetch would reject every row of the NULL group anyway.
     constraintsRejectNull(constraint, multiConstraints, leadingField) ||
     rejectsNull(filters, leadingField) ||
     rejectsNull(fetchFilters, leadingField)
   ) {
-    return [query];
+    return [beforeNullGroup];
   }
   return [
-    query,
-    selectWhere([
-      ...leading,
-      sql`${sql.ident(leadingField)} IS NULL`,
-      ...trailing,
-    ]),
+    beforeNullGroup,
+    select(undefined, {
+      sql: sql`${sql.ident(leadingField)} IS NULL`,
+      columns: [leadingField],
+      compares: 'null',
+    }),
   ];
+}
+
+/** The SQL of {@link buildSelects}. */
+export function buildSelectQueries(
+  ...args: Parameters<typeof buildSelects>
+): [SQLQuery] | [SQLQuery, SQLQuery] {
+  const [select, nullGroup] = buildSelects(...args);
+  return nullGroup ? [select.query, nullGroup.query] : [select.query];
+}
+
+function columnList(columns: Readonly<Record<string, SchemaValue>>): SQLQuery {
+  return sql.join(
+    Object.keys(columns).map(c => sql.ident(c)),
+    sql`,`,
+  );
+}
+
+/**
+ * How many rows a walk of {@link buildWalkQuery} passes for each one that it
+ * returns although it does not match. A prime, so that no pattern in which
+ * rows are inserted and deleted leaves a table without them.
+ */
+export const ROWS_PER_BEAT = 127;
+
+/** A walk of an order, with the conditions of its rows by what tells them. */
+type Walk = {
+  /** A name of the table's rowid. */
+  readonly rowid: string;
+  /** Told by the index that is walked, which has only rows that meet them. */
+  readonly bounds: readonly SQLQuery[];
+  /** Told by another index, without the row, in a walk by the indexes. */
+  readonly sought?: readonly SQLQuery[] | undefined;
+  /** All but `bounds`. */
+  readonly matches: readonly SQLQuery[];
+  /** What the index that is walked gives of the order. */
+  readonly order: Ordering;
+};
+
+/**
+ * The rows of `walk`, each followed by 1 if it matches. About one of
+ * {@link ROWS_PER_BEAT} rows that do not match is returned too, followed by 0:
+ * a walk hands back control however far apart its matches are.
+ *
+ * A walk by the indexes passes the rows that do not match `sought` by the rowids
+ * that the index of those conditions finds, and reads only the other ones. One
+ * of those that it reads in vain is followed by 2.
+ */
+export function buildWalkQuery(
+  tableName: string,
+  columns: Readonly<Record<string, SchemaValue>>,
+  {rowid, bounds, sought, matches, order}: Walk,
+): SQLQuery {
+  const table = sql.ident(tableName);
+  const row = sql.ident(rowid);
+  const beat = sql`${row} % ${sql.__dangerous__rawValue(String(ROWS_PER_BEAT))} = 0`;
+  // A `CASE` evaluates its conditions in order, which an `AND` does not.
+  const passes = sought
+    ? sql`CASE WHEN ${beat} THEN TRUE WHEN ${row} IN (SELECT ${row} FROM ${table} WHERE ${and(sought)}) THEN ${and(matches)} END`
+    : sql`(${and(matches)} OR ${beat})`;
+  const ofBeat = sought
+    ? sql`CASE WHEN ${and(matches)} THEN 1 WHEN ${and(sought)} THEN 2 ELSE 0 END`
+    : sql`${and(matches)} IS TRUE`;
+  return sql`SELECT ${columnList(columns)},CASE WHEN ${beat} THEN ${ofBeat} ELSE TRUE END FROM ${table} WHERE ${joinAnd(
+    [...bounds, passes],
+  )} ${orderByToSQL(order)}`;
+}
+
+/** The rows that meet `where`. */
+export function buildRowsQuery(
+  tableName: string,
+  columns: Readonly<Record<string, SchemaValue>>,
+  where: readonly SQLQuery[],
+  order: Ordering,
+): SQLQuery {
+  return sql`SELECT ${columnList(columns)} FROM ${sql.ident(tableName)} WHERE ${joinAnd(where)} ${orderByToSQL(order)}`;
+}
+
+/**
+ * Finds the rows that meet `where` by the index of that name. SQLite refuses to
+ * prepare it if that is a partial one that may not have all of them.
+ */
+export function buildIndexedByQuery(
+  tableName: string,
+  index: string,
+  where: readonly SQLQuery[],
+): SQLQuery {
+  return sql`SELECT 1 FROM ${sql.ident(tableName)} INDEXED BY ${sql.ident(index)} WHERE ${joinAnd(where)}`;
+}
+
+/**
+ * `condition`, which SQLite then uses no index for, see
+ * https://www.sqlite.org/optoverview.html#disqualifying_where_clause_terms_using_unary_
+ */
+export function withoutIndex(condition: SQLQuery): SQLQuery {
+  return sql`+(${condition})`;
+}
+
+/**
+ * `condition`, which SQLite then expects few rows to meet, whatever its
+ * statistics say, see https://www.sqlite.org/lang_corefunc.html#likelihood
+ */
+export function metByFew(condition: SQLQuery): SQLQuery {
+  return sql`likelihood(${condition}, 0.000001)`;
+}
+
+/** Has a row if more rows meet `sought` than its last parameter says. */
+export function buildHoldsQuery(
+  tableName: string,
+  sought: readonly SQLQuery[],
+): SQLQuery {
+  return sql`SELECT 1 FROM ${sql.ident(tableName)} WHERE ${and(
+    sought,
+  )} LIMIT 1 OFFSET ${sql.__dangerous__rawValue('?')}`;
+}
+
+function and(conditions: readonly SQLQuery[]): SQLQuery {
+  return sql`(${joinAnd(conditions)})`;
+}
+
+function joinAnd(conditions: readonly SQLQuery[]): SQLQuery {
+  return sql.join([...conditions], sql` AND `);
 }
 
 /**
@@ -188,9 +351,7 @@ function rejectsNull(
     case 'or':
       return false;
     case 'and':
-      return condition.conditions.some(c =>
-        rejectsNull(c as NoSubqueryCondition, field),
-      );
+      return condition.conditions.some(c => rejectsNull(c, field));
     case 'simple': {
       const {op, left, right} = condition;
       if (left.type !== 'column' || left.name !== field) {
@@ -227,6 +388,133 @@ function constraintsRejectNull(
   // `multiConstraintToSQL` takes its key list from the first entry and asserts
   // that the rest match it.
   return multiConstraints?.some(mc => mc.length > 0 && field in mc[0]) === true;
+}
+
+/** The terms of a fetch's constraints, see {@link Select.terms}. */
+function constraintTerms(
+  constraint: Constraint | undefined,
+  multiConstraints: readonly MultiConstraint[] | undefined,
+  columns: Readonly<Record<string, SchemaValue>>,
+): readonly Term[] {
+  const keys = Object.keys(constraint ?? {});
+  const terms = constraintsToSQL(constraint, columns).map((sql, i): Term => ({
+    sql,
+    columns: [keys[i]],
+    compares: '=',
+  }));
+  for (const mc of multiConstraints ?? []) {
+    if (mc.length > 0) {
+      const keys = Object.keys(mc[0]);
+      terms.push({
+        sql: multiConstraintToSQL(mc, columns),
+        columns: keys,
+        ...(mc.length === 1 && keys.length === 1
+          ? {compares: '='}
+          : {compares: 'in', listLength: mc.length}),
+      });
+    }
+  }
+  return terms;
+}
+
+/** The terms of a fetch's filter, see {@link Select.terms}. */
+function filterTerms(condition: NoSubqueryCondition): readonly Term[] {
+  if (
+    condition.type === 'and' ||
+    (condition.type === 'or' && condition.conditions.length === 1)
+  ) {
+    return condition.conditions.flatMap(c => filterTerms(c));
+  }
+  return [
+    {
+      sql: filtersToSQL(condition),
+      columns: [...new Set(conditionColumns(condition))],
+      ...comparison(condition),
+      condition,
+    },
+  ];
+}
+
+function conditionColumns(condition: NoSubqueryCondition): readonly string[] {
+  if (condition.type !== 'simple') {
+    return condition.conditions.flatMap(c => conditionColumns(c));
+  }
+  const {left} = condition;
+  switch (left.type) {
+    case 'column':
+      return [left.name];
+    case 'json':
+      return [left.value.name];
+    case 'literal':
+    case 'static':
+      return [];
+    default:
+      unreachable(left);
+  }
+}
+
+/** The pattern of a LIKE whose matches all begin with the same character. */
+const LITERAL_BEGINNING = /^[^%_]/su;
+
+/**
+ * Whether an index may find the texts that begin as a pattern of `condition`
+ * does. SQLite plans a SELECT anew for that, once it sees the pattern.
+ */
+export function mayFindByPattern(condition: NoSubqueryCondition): boolean {
+  if (condition.type !== 'simple') {
+    return condition.conditions.some(c => mayFindByPattern(c));
+  }
+  const {op, left, right} = condition;
+  return (
+    op === 'LIKE' &&
+    left.type === 'column' &&
+    right.type === 'literal' &&
+    typeof right.value === 'string' &&
+    LITERAL_BEGINNING.test(right.value)
+  );
+}
+
+function comparison(condition: NoSubqueryCondition): Comparison {
+  if (condition.type !== 'simple') {
+    // SQLite finds the values of one column in an `or` like those of a list, see
+    // https://www.sqlite.org/optoverview.html#or_optimizations
+    const isList =
+      condition.type === 'or' &&
+      condition.conditions.every(c => comparison(c).compares === '=') &&
+      new Set(conditionColumns(condition)).size === 1;
+    return isList
+      ? {compares: 'in', listLength: condition.conditions.length}
+      : {};
+  }
+  const {op, left, right} = condition;
+  if (left.type !== 'column' || right.type !== 'literal') {
+    return {};
+  }
+  const {value} = right;
+  switch (op) {
+    case '=':
+      return {compares: '=', value};
+    case 'IS':
+      return value === null ? {compares: 'null'} : {compares: '=', value};
+    case 'IS NOT':
+      return value === null ? {compares: 'notNull'} : {};
+    case 'IN':
+      // `comparisonToSQL` compares the value of a list of one with `=`.
+      if (!Array.isArray(value)) {
+        return {};
+      }
+      return value.length === 1
+        ? {compares: '=', value: value[0]}
+        : {compares: 'in', listLength: value.length};
+    case '>':
+    case '>=':
+      return {compares: '>'};
+    case '<':
+    case '<=':
+      return {compares: '<'};
+    default:
+      return {};
+  }
 }
 
 function constraintsToSQL(
@@ -304,25 +592,14 @@ export function multiConstraintToSQL(
   return sql`${colList} IN (VALUES ${sql.join(rows, sql`,`)})`;
 }
 
-function orderByToSQL(order: Ordering, reverse: boolean): SQLQuery {
-  if (reverse) {
-    return sql`ORDER BY ${sql.join(
-      order.map(
-        s =>
-          sql`${sql.ident(s[0])} ${sql.__dangerous__rawValue(
-            s[1] === 'asc' ? 'desc' : 'asc',
-          )}`,
-      ),
-      sql`, `,
-    )}`;
-  } else {
-    return sql`ORDER BY ${sql.join(
-      order.map(
-        s => sql`${sql.ident(s[0])} ${sql.__dangerous__rawValue(s[1])}`,
-      ),
-      sql`, `,
-    )}`;
-  }
+function orderByToSQL(order: Ordering): SQLQuery {
+  return sql`ORDER BY ${sql.join(
+    order.map(
+      ([field, direction]) =>
+        sql`${sql.ident(field)} ${sql.__dangerous__rawValue(direction)}`,
+    ),
+    sql`, `,
+  )}`;
 }
 
 /**
@@ -336,18 +613,14 @@ export function filtersToSQL(filters: NoSubqueryCondition): SQLQuery {
     case 'and':
       return filters.conditions.length > 0
         ? sql`(${sql.join(
-            filters.conditions.map(condition =>
-              filtersToSQL(condition as NoSubqueryCondition),
-            ),
+            filters.conditions.map(condition => filtersToSQL(condition)),
             sql` AND `,
           )})`
         : sql`TRUE`;
     case 'or':
       return filters.conditions.length > 0
         ? sql`(${sql.join(
-            filters.conditions.map(condition =>
-              filtersToSQL(condition as NoSubqueryCondition),
-            ),
+            filters.conditions.map(condition => filtersToSQL(condition)),
             sql` OR `,
           )})`
         : sql`FALSE`;
@@ -718,8 +991,38 @@ function nullableAwareRangeComparison(
     : sql`(${sql.ident(field)} IS NULL OR ${comparison})`;
 }
 
+/** The rows that a fetch's start row leaves. */
+type StartConstraint = {
+  /**
+   * The bound on the leading column of the order, which an index can seek. It
+   * follows from `position`, and there is none if the column's value is NULL.
+   */
+  readonly bound: Term | undefined;
+  /** Whether a row is past the start row, in parentheses. */
+  readonly position: SQLQuery;
+  /**
+   * Whether the rows past the start row include the leading column's NULL
+   * group, which `position` leaves out and must then be fetched separately.
+   */
+  readonly excludesNullGroup: boolean;
+};
+
+function startToSQL({bound, position}: StartConstraint): SQLQuery {
+  return bound ? sql`(${bound.sql} AND ${position})` : position;
+}
+
+function startTerms(
+  {bound, position}: StartConstraint,
+  order: Ordering,
+): readonly Term[] {
+  return [
+    ...(bound ? [{...bound, isOfStart: true}] : []),
+    {sql: position, columns: order.map(([field]) => field), isOfStart: true},
+  ];
+}
+
 type SargableLeadingStartBound = {
-  readonly bound: SQLQuery;
+  readonly bound: Term;
   /**
    * Whether `bound` excludes the column's NULL group, which belongs to the
    * rows the start walks over and must then be fetched separately.
@@ -743,9 +1046,13 @@ function sargableLeadingStartBound(
 
   const inclusiveOperator = operator === '>' ? '>=' : '<=';
   return {
-    bound: sql`${sql.ident(field)} ${sql.__dangerous__rawValue(
-      inclusiveOperator,
-    )} ${value}`,
+    bound: {
+      sql: sql`${sql.ident(field)} ${sql.__dangerous__rawValue(
+        inclusiveOperator,
+      )} ${value}`,
+      columns: [field],
+      compares: operator,
+    },
     // For `>`, NULLs sort before the non-NULL bound, so `col >= value` remains
     // sound on a nullable column. For `<`, the rows before the bound include
     // the whole NULL group, which `col <= value` drops. SQLite cannot seek
@@ -786,7 +1093,7 @@ function gatherStartConstraints(
   reverse: boolean | undefined,
   order: Ordering,
   columnTypes: Record<string, SchemaValue>,
-): {readonly constraint: SQLQuery; readonly excludesNullGroup: boolean} {
+): StartConstraint {
   const constraints: SQLQuery[] = [];
   const {row: from, basis} = start;
   let leadingBound: SargableLeadingStartBound | undefined;
@@ -845,12 +1152,9 @@ function gatherStartConstraints(
     );
   }
 
-  const lexicographicStart = sql`(${sql.join(constraints, sql` OR `)})`;
-  if (leadingBound === undefined) {
-    return {constraint: lexicographicStart, excludesNullGroup: false};
-  }
   return {
-    constraint: sql`(${leadingBound.bound} AND ${lexicographicStart})`,
-    excludesNullGroup: leadingBound.excludesNullGroup,
+    bound: leadingBound?.bound,
+    position: sql`(${sql.join(constraints, sql` OR `)})`,
+    excludesNullGroup: leadingBound?.excludesNullGroup === true,
   };
 }

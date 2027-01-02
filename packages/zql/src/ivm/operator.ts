@@ -84,6 +84,14 @@ export type FetchRequest = {
   readonly reverse?: boolean | undefined;
 
   /**
+   * About how many nodes the caller reads before it stops. Only a hint: a
+   * source may use it to choose how it reads, and a caller that reads on still
+   * gets every node. `Take` sets it, and the operators between it and the
+   * source forward it.
+   */
+  readonly limit?: number | undefined;
+
+  /**
    * The caller only counts the nodes. An operator that knows the count may
    * then yield that many placeholder nodes instead of fetching the rows.
    * `Cap` does this from its state.
